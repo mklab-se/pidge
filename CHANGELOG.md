@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.3.0] - 2026-12-01
+
+pidge now builds with the latest stable Rust, and its dependencies are on their newest versions.
+
+### Changed
+
+- **Rust 1.100 or newer** to build from source (`rustup update stable`). The minimum follows the
+  latest stable Rust from now on.
+- `mail-parser` 1.x reads Gmail messages (was held on 0.11 for older Rust).
+- `rusqlite` 0.43 for the local index, `jsonwebtoken` 12 for the hosted server's tokens.
+- The release workflow's tool installer is on its latest pinned version.
+
 ## [3.2.1] - 2026-12-01
 
 ### Added
