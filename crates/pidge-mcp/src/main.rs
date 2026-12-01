@@ -100,7 +100,7 @@ async fn main() -> Result<()> {
         &load_or_create_signing_key(&secrets).await?,
         config.base_url(),
         config.resource_url(),
-    )
+    )?
     .with_legacy_issuers(config.legacy_issuers.clone());
 
     let token_backend = Arc::new(SecretTokenBackend::new(secrets.clone()));

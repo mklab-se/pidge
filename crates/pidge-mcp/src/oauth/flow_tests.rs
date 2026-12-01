@@ -112,7 +112,7 @@ async fn harness_with(upn: &str, mail: &str, oid: &str) -> Harness {
         engine: Default::default(),
     };
     let key = random_bytes(32);
-    let signer = Signer::new(&key, PUBLIC, format!("{PUBLIC}/mcp"));
+    let signer = Signer::new(&key, PUBLIC, format!("{PUBLIC}/mcp")).unwrap();
     let token_backend = Arc::new(SecretTokenBackend::new(secrets.clone()));
     let auth = AuthClient::for_test("cid", microsoft.uri()).with_backend(token_backend.clone());
     let graph = GraphClient::for_test(auth, format!("{}/v1.0", microsoft.uri()));
@@ -165,8 +165,9 @@ async fn harness_with_hosts(alt_hosts: Vec<String>, legacy_issuers: Vec<String>)
         engine: Default::default(),
     };
     let key = random_bytes(32);
-    let signer =
-        Signer::new(&key, PUBLIC, format!("{PUBLIC}/mcp")).with_legacy_issuers(legacy_issuers);
+    let signer = Signer::new(&key, PUBLIC, format!("{PUBLIC}/mcp"))
+        .unwrap()
+        .with_legacy_issuers(legacy_issuers);
     let token_backend = Arc::new(SecretTokenBackend::new(secrets.clone()));
     let auth = AuthClient::for_test("cid", microsoft.uri()).with_backend(token_backend.clone());
     let graph = GraphClient::for_test(auth, format!("{}/v1.0", microsoft.uri()));
@@ -1398,7 +1399,7 @@ fn sign_raw(claims: serde_json::Value, key: &[u8]) -> String {
     jsonwebtoken::encode(
         &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
         &claims,
-        &jsonwebtoken::EncodingKey::from_secret(key),
+        &jsonwebtoken::EncodingKey::from_secret(key).unwrap(),
     )
     .unwrap()
 }

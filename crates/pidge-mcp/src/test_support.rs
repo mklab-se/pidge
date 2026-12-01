@@ -254,7 +254,8 @@ pub(crate) fn test_state(
         &crate::oauth::jwt::random_bytes(32),
         "http://localhost:8080",
         "http://localhost:8080/mcp",
-    );
+    )
+    .unwrap();
     let token_backend = Arc::new(crate::mailbox::SecretTokenBackend::new(secrets.clone()));
     let auth =
         pidge_client::AuthClient::for_test("cid", mock_uri).with_backend(token_backend.clone());

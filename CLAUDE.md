@@ -108,7 +108,7 @@ Use the `/release` skill (see `.claude/skills/release/SKILL.md`):
 
 ## Code Style
 
-- Edition 2024, MSRV 1.89 (floor set by rusqlite 0.41; Ailloy 3 and keyring 4 need 1.88)
+- Edition 2024, MSRV 1.89 (floor set by rusqlite 0.43; Ailloy 3 and keyring 4 need 1.88)
 - `cargo clippy` with `-D warnings` (zero warnings policy)
 - `cargo fmt` enforced in CI
 - Building from source on Windows needs NASM and CMake on `PATH`: `aws-lc-rs` (reqwest's TLS crypto

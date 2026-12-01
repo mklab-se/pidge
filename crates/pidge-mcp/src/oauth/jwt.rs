@@ -111,15 +111,16 @@ pub struct Signer {
 
 impl Signer {
     /// `key` is the raw secret; `issuer` is the public origin and `audience`
-    /// the protected resource URL (both baked into access tokens).
-    pub fn new(key: &[u8], issuer: impl Into<String>, audience: impl Into<String>) -> Self {
-        Self {
-            encoding: EncodingKey::from_secret(key),
-            decoding: DecodingKey::from_secret(key),
+    /// the protected resource URL (both baked into access tokens). An empty
+    /// key is refused.
+    pub fn new(key: &[u8], issuer: impl Into<String>, audience: impl Into<String>) -> Result<Self> {
+        Ok(Self {
+            encoding: EncodingKey::from_secret(key)?,
+            decoding: DecodingKey::from_secret(key)?,
             issuer: issuer.into(),
             audience: audience.into(),
             legacy_issuers: Vec::new(),
-        }
+        })
     }
 
     /// Accept access tokens issued (as `iss`) under any of `issuers`, with
@@ -358,6 +359,7 @@ mod tests {
             "https://issuer.test",
             "https://issuer.test/mcp",
         )
+        .unwrap()
     }
 
     #[test]
@@ -394,15 +396,16 @@ mod tests {
     #[test]
     fn legacy_issuer_tokens_stay_valid() {
         let key = random_bytes(32);
-        let old = Signer::new(&key, "https://old.test", "https://old.test/mcp");
+        let old = Signer::new(&key, "https://old.test", "https://old.test/mcp").unwrap();
         let new = Signer::new(&key, "https://new.test", "https://new.test/mcp")
+            .unwrap()
             .with_legacy_issuers(vec!["https://old.test".into()]);
         let token = old.issue_access("jane@example.com", "mail", 0).unwrap();
         assert!(
             new.verify_access(&token).is_ok(),
             "old-issuer token accepted during transition"
         );
-        let strict = Signer::new(&key, "https://new.test", "https://new.test/mcp");
+        let strict = Signer::new(&key, "https://new.test", "https://new.test/mcp").unwrap();
         assert!(
             strict.verify_access(&token).is_err(),
             "without the legacy list it is refused"
@@ -413,8 +416,8 @@ mod tests {
     fn access_token_binds_issuer_and_audience() {
         let a = signer();
         let key = random_bytes(32);
-        let b = Signer::new(&key, "https://issuer.test", "https://issuer.test/mcp");
-        let c = Signer::new(&key, "https://issuer.test", "https://other.test/mcp");
+        let b = Signer::new(&key, "https://issuer.test", "https://issuer.test/mcp").unwrap();
+        let c = Signer::new(&key, "https://issuer.test", "https://other.test/mcp").unwrap();
         let token = b.issue_access("jane@example.com", "mail", 0).unwrap();
         assert!(b.verify_access(&token).is_ok());
         assert!(a.verify_access(&token).is_err(), "different key");
