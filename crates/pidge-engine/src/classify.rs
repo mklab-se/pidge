@@ -93,6 +93,85 @@ fn category_for_kind(categories: &[Category], kind: Kind) -> Option<String> {
     })
 }
 
+/// Reasons that say someone waits for the user's answer.
+pub const ASKS: &[&str] = &["question", "needs-reply", "reply-to-you"];
+
+/// Words of mail that cannot be answered: a closed case, a no-reply sender.
+const NO_REPLY_WORDS: &[&str] = &[
+    "går inte längre att svara",
+    "går inte att svara",
+    "kan inte besvaras",
+    "svara inte på detta",
+    "svara inte på det här",
+    "ärendet är avslutat",
+    "ärende är nu avslutat",
+    "avslutat ärende",
+    "do not reply",
+    "please do not reply",
+    "cannot be replied",
+    "this mailbox is not monitored",
+    "your case has been closed",
+    "case closed",
+    "ticket has been closed",
+    "ticket closed",
+];
+
+/// Mail whose sender cannot take an answer.
+pub fn cannot_be_answered(m: &MailItem) -> bool {
+    let text = format!("{} {}", m.subject, m.preview).to_lowercase();
+    NO_REPLY_WORDS.iter().any(|w| text.contains(w))
+}
+
+/// Mail the user has answered since (later mail of theirs in the
+/// conversation, or to the sender) waits for nothing: its reasons to answer
+/// go, and it matters as much as any other mail.
+pub fn settle_answered(user: &User) {
+    let since = chrono::Utc::now() - chrono::Duration::days(60);
+    let Ok(waiting) = user.store.query(&Filter {
+        folder: Some(Folder::Inbox),
+        since: Some(since),
+        ..Default::default()
+    }) else {
+        return;
+    };
+    let waiting: Vec<_> = waiting
+        .into_iter()
+        .filter(|s| s.class.reasons.iter().any(|r| ASKS.contains(&r.as_str())))
+        .collect();
+    if waiting.is_empty() {
+        return;
+    }
+    let Ok(sent) = user.store.query(&Filter {
+        folder: Some(Folder::Sent),
+        since: Some(since),
+        ..Default::default()
+    }) else {
+        return;
+    };
+    for w in waiting {
+        let from = w.item.from.address.to_ascii_lowercase();
+        let answered = sent.iter().any(|s| {
+            s.item.received_at > w.item.received_at
+                && (s.item.thread_id == w.item.thread_id
+                    || s.item
+                        .to
+                        .iter()
+                        .chain(s.item.cc.iter())
+                        .any(|t| t.address.eq_ignore_ascii_case(&from)))
+        });
+        if answered {
+            let mut c = w.class.clone();
+            c.reasons.retain(|r| !ASKS.contains(&r.as_str()));
+            if c.reasons.is_empty() && c.importance == 2 {
+                c.importance = 1;
+            }
+            let _ = user
+                .store
+                .set_classification(&w.item.account, &w.item.id, &c);
+        }
+    }
+}
+
 /// The deterministic part: rules, signals, importance with reasons.
 pub fn judge_without_ai(m: &MailItem, prefs: &Prefs, known: &Known) -> Classification {
     let categories = prefs.categories();
@@ -161,6 +240,9 @@ pub fn judge_without_ai(m: &MailItem, prefs: &Prefs, known: &Known) -> Classific
     }
     if m.flagged {
         reasons.push("flagged".into());
+    }
+    if cannot_be_answered(m) {
+        reasons.retain(|r| !ASKS.contains(&r.as_str()));
     }
     c.importance = if prefs.is_muted(&from) {
         reasons.clear();
@@ -284,7 +366,12 @@ fn choice(resp: &EvalResponse, key: &str) -> Option<String> {
 
 /// Merge the AI's answers into a deterministic judgement: it fills what
 /// rules and signals left open, and can raise or lower importance.
-fn merge_ai(mut c: Classification, resp: &EvalResponse, categories: &[Category]) -> Classification {
+fn merge_ai(
+    mut c: Classification,
+    m: &MailItem,
+    resp: &EvalResponse,
+    categories: &[Category],
+) -> Classification {
     if c.kind.is_none()
         && let Some(k) = choice(resp, "kind").and_then(|k| Kind::parse(&k))
     {
@@ -325,7 +412,8 @@ fn merge_ai(mut c: Classification, resp: &EvalResponse, categories: &[Category])
         }
         return c;
     }
-    if needs_reply >= 0.7 && !c.reasons.iter().any(|r| r == "needs-reply") {
+    if needs_reply >= 0.7 && !cannot_be_answered(m) && !c.reasons.iter().any(|r| r == "needs-reply")
+    {
         c.reasons.push("needs-reply".into());
     }
     if c.importance > 0 {
@@ -433,8 +521,10 @@ pub async fn sort_new(user: &Arc<User>) {
             return;
         };
         sort_open(&u, fresh).await;
+        settle_answered(&u);
         crate::rules::apply(&u).await;
         crate::happenings::check(&u).await;
+        crate::delivery::read_ahead(&u).await;
     };
     match user.frontend() {
         crate::ctx::Frontend::Cli => rest.await,
@@ -528,7 +618,7 @@ async fn sort_open(user: &Arc<User>, fresh: Vec<Stored>) {
             let st = state(&s.item, &own);
             let result = tokio::time::timeout(AI_TIMEOUT, client.eval(st, &questions)).await;
             let c = match result {
-                Ok(Ok(resp)) => merge_ai(c, &resp, &categories),
+                Ok(Ok(resp)) => merge_ai(c, &s.item, &resp, &categories),
                 Ok(Err(e)) => {
                     *status.lock().unwrap_or_else(|p| p.into_inner()) =
                         Some(ailloy::error_kind(&e));

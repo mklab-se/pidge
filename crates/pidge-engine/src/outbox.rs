@@ -286,7 +286,9 @@ pub async fn tick(user: &Arc<User>) {
         match result {
             Ok(()) => {
                 let _ = user.store.remove_outbox(&e.draft);
-                let _ = user.store.push_note(&format!("Sent {}.", e.summary));
+                let _ = user
+                    .store
+                    .push_passing_note(&format!("Sent {}.", e.summary), 30);
             }
             Err(why) => {
                 e.status = "failed".into();

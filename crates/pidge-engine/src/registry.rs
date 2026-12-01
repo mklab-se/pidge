@@ -57,6 +57,18 @@ pub enum Asking {
 
 tokio::task_local! {
     static ASKING: Asking;
+    static PATIENT: bool;
+}
+
+/// Whether the caller waits for a whole answer (an MCP task), so slow work
+/// such as searching the whole mailbox need not be cut short.
+pub fn patient() -> bool {
+    PATIENT.try_with(|p| *p).unwrap_or(false)
+}
+
+/// Run `f` for a caller that waits for a whole answer.
+pub async fn patiently<F: Future>(f: F) -> F::Output {
+    PATIENT.scope(true, f).await
 }
 
 /// How the running call can get the user's own yes.

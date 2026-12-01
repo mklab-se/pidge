@@ -267,12 +267,25 @@ async fn run_find(user: Arc<User>, input: FindInput) -> OpResult<Output> {
         };
         let budget = match user.frontend() {
             crate::ctx::Frontend::Cli => SEARCH_BUDGET_CLI,
+            _ if crate::registry::patient() => SEARCH_BUDGET_CLI,
             crate::ctx::Frontend::Mcp => SEARCH_BUDGET,
         };
         if let Ok(result) = tokio::time::timeout(budget, collect).await {
             result?;
         } else {
-            notes.push("The whole mailbox was not searched in time; there may be more.".into());
+            // The mail service is still answering: what it finds joins the
+            // index, so the same call again has it.
+            let u = user.clone();
+            tokio::spawn(async move {
+                while let Some(Ok((_, result))) = searches.join_next().await {
+                    if let Ok(items) = result {
+                        let _ = u.store.adopt_found(&items);
+                    }
+                }
+            });
+            notes.push(
+                "The mail service had not finished searching the whole mailbox; it goes on. The same call in a minute has the rest.".into(),
+            );
         }
         crate::classify::sort_new(&user).await;
         found.sort_by_key(|s| std::cmp::Reverse(s.item.received_at));
@@ -288,7 +301,7 @@ async fn run_find(user: Arc<User>, input: FindInput) -> OpResult<Output> {
             .iter()
             .any(|s| crate::delivery::status(&s.item).is_some());
     if parcels_only {
-        return Ok(parcels(&user, &found, &notes, tz, now));
+        return Ok(parcels(&user, &found, &notes, tz, now).await);
     }
     found.truncate(limit);
     let mut text = String::new();
@@ -337,50 +350,158 @@ fn fits(f: &Filter, s: &Stored) -> bool {
         && f.min_importance.is_none_or(|i| s.class.importance >= i)
 }
 
-/// "Where are my parcels?"
-fn parcels(
-    user: &User,
+/// How long a parcel answer waits for mail it has not read before.
+const PARCEL_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The text a delivery mail's details are read from: subject and body,
+/// links unwrapped. `None` when it could not be read in time.
+async fn delivery_text(user: &Arc<User>, s: &Stored) -> Option<String> {
+    let r = user.message(&s.item.account, &s.item.id).await.ok()?;
+    Some(format!(
+        "{}\n{}",
+        s.item.subject,
+        full_links(&body_text(&r.msg))
+    ))
+}
+
+/// "Where are my parcels?": each with its carrier, number, expected time and
+/// tracking link as the mails say, so that none needs reading.
+async fn parcels(
+    user: &Arc<User>,
     found: &[Stored],
     notes: &[String],
     tz: chrono_tz::Tz,
     now: DateTime<Utc>,
 ) -> Output {
+    use crate::delivery::{Details, Parcel, Status};
     let all = crate::delivery::parcels(found);
-    let coming: Vec<_> = all
+    // Read the mails of parcels on their way (newest first, a few each).
+    let wanted: Vec<&Stored> = all
         .iter()
-        .filter(|p| p.status != crate::delivery::Status::Delivered)
+        .filter(|p| p.status != Status::Delivered)
+        .take(30)
+        .flat_map(|p| p.mails.iter().take(3).copied())
         .collect();
-    let here: Vec<_> = all
-        .iter()
-        .filter(|p| p.status == crate::delivery::Status::Delivered)
-        .collect();
+    let reads = futures::future::join_all(wanted.iter().map(|s| async move {
+        let text = delivery_text(user, s).await;
+        ((s.item.account.clone(), s.item.id.clone()), text)
+    }));
+    let texts: std::collections::HashMap<(String, String), String> =
+        match tokio::time::timeout(PARCEL_BUDGET, reads).await {
+            Ok(done) => done
+                .into_iter()
+                .filter_map(|(k, t)| t.map(|t| (k, t)))
+                .collect(),
+            Err(_) => Default::default(),
+        };
+    let details_of = |p: &Parcel<'_>| -> Details {
+        p.mails.iter().fold(Details::default(), |d, s| {
+            let text = texts
+                .get(&(s.item.account.clone(), s.item.id.clone()))
+                .cloned()
+                .unwrap_or_else(|| format!("{}\n{}", s.item.subject, s.item.preview));
+            d.or(&crate::delivery::details(
+                &s.item.from.address,
+                &text,
+                s.item.received_at,
+                tz,
+            ))
+        })
+    };
+    // Mails from the shop and from the carrier about one parcel are one.
+    let mut merged: Vec<(Parcel<'_>, Details)> = Vec::new();
+    for p in all {
+        let d = details_of(&p);
+        let same = d.tracking.as_ref().and_then(|t| {
+            merged
+                .iter()
+                .position(|(_, e)| e.tracking.as_ref() == Some(t))
+        });
+        match same {
+            Some(i) => {
+                let (q, e) = &mut merged[i];
+                q.mails.extend(p.mails);
+                q.mails
+                    .sort_by_key(|s| std::cmp::Reverse(s.item.received_at));
+                q.mails.dedup_by_key(|s| s.handle.clone());
+                if let Some(st) = crate::delivery::status(&q.mails[0].item) {
+                    q.status = st;
+                }
+                *e = e.clone().or(&d);
+            }
+            None => merged.push((p, d)),
+        }
+    }
+    let unread = wanted.len() - texts.len().min(wanted.len());
     let mut text = String::new();
     for n in notes {
         text.push_str(&format!("Note: {n}\n"));
     }
+    let coming: Vec<_> = merged
+        .iter()
+        .filter(|(p, _)| p.status != Status::Delivered)
+        .collect();
+    let here: Vec<_> = merged
+        .iter()
+        .filter(|(p, _)| p.status == Status::Delivered)
+        .collect();
+    let detail_line = |d: &Details| -> String {
+        let mut parts = Vec::new();
+        match (d.carrier, &d.tracking) {
+            (Some(c), Some(t)) => parts.push(format!("{c} {}", render::one_line(t))),
+            (Some(c), None) => parts.push(c.to_string()),
+            (None, Some(t)) => parts.push(format!("number {}", render::one_line(t))),
+            (None, None) => {}
+        }
+        if let Some(w) = &d.expected {
+            parts.push(format!("expected {}", crate::dates::words(w, tz)));
+        }
+        if let Some(l) = &d.link {
+            parts.push(format!("track: {}", render::cap_inline(l, 300)));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!("    {}\n", parts.join(" · "))
+        }
+    };
     text.push_str(&format!("Not here yet ({}):\n", coming.len()));
-    for p in coming.iter().take(30) {
+    for (p, d) in coming.iter().take(30) {
         text.push_str(&crate::ops::inbox::parcel_line(user, p, tz, now));
+        text.push_str(&detail_line(d));
     }
     text.push_str(&format!("Delivered ({}):\n", here.len()));
-    for p in here.iter().take(15) {
+    for (p, _) in here.iter().take(15) {
         text.push_str(&crate::ops::inbox::parcel_line(user, p, tz, now));
     }
-    text.push_str("A parcel without news for weeks has usually come: say when the last news is.");
-    let json_of = |p: &crate::delivery::Parcel<'_>| {
+    if unread > 0 {
+        text.push_str(&format!(
+            "{unread} mails could not be read in time: their details may be missing; the same call again has them.\n"
+        ));
+    }
+    text.push_str(
+        "The details above come from the mails themselves: no need to read them again. \
+A parcel without news for weeks has usually come: say when the last news is. \
+calendar_act action=create from_message=<id> puts an expected delivery in the calendar.",
+    );
+    let json_of = |(p, d): &(Parcel<'_>, Details)| {
         json!({
             "status": p.status.as_str(),
             "messages": p.mails.iter().map(|s| s.handle.clone()).collect::<Vec<_>>(),
             "subject": p.mails[0].item.subject,
             "from": p.mails[0].item.from,
             "last_news": p.mails[0].item.received_at,
+            "carrier": d.carrier,
+            "tracking": d.tracking,
+            "expected": d.expected.as_ref().map(|w| crate::dates::words(w, tz)),
+            "link": d.link,
         })
     };
     Output::new(
         text,
         json!({
             "total": found.len(),
-            "parcels": all.iter().map(json_of).collect::<Vec<_>>(),
+            "parcels": merged.iter().map(json_of).collect::<Vec<_>>(),
         }),
     )
 }
@@ -461,6 +582,30 @@ const LINK_CHARS: usize = 90;
 
 /// Long links cut to where they lead: `https://shop.se/...`. What wraps a link
 /// to check it first (Outlook's Safe Links) is taken off.
+/// Links as they are, but out of Microsoft's safety wrapper.
+pub fn full_links(text: &str) -> String {
+    static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"https?://[^\s<>()\[\]"]+"#).expect("a valid pattern")
+    });
+    LINK.replace_all(text, |c: &regex::Captures<'_>| unwrap_link(&c[0]))
+        .into_owned()
+}
+
+fn unwrap_link(raw: &str) -> String {
+    url::Url::parse(raw)
+        .ok()
+        .filter(|u| {
+            u.host_str()
+                .is_some_and(|h| h.ends_with(".safelinks.protection.outlook.com"))
+        })
+        .and_then(|u| {
+            u.query_pairs()
+                .find(|(k, _)| k == "url")
+                .map(|(_, v)| v.into_owned())
+        })
+        .unwrap_or_else(|| raw.to_string())
+}
+
 pub fn short_links(text: &str) -> String {
     static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r#"https?://[^\s<>()\[\]"]+"#).expect("a valid pattern")
@@ -533,7 +678,10 @@ async fn read_one(
     let t = resolve_message(user, id)?;
     let provider = user.provider(&t.account)?;
     let tz = user.tz().await;
-    let msg = provider.get_message(&t.id).await?;
+    let crate::ctx::Read {
+        msg,
+        attachments: atts,
+    } = user.message(&t.account, &t.id).await?;
     let shown = |text: &str| {
         if input.links.unwrap_or(false) {
             text.to_string()
@@ -572,10 +720,7 @@ async fn read_one(
         "subject": msg.subject,
         "date": msg.received_at,
     });
-    if msg.has_attachments
-        && let Ok(atts) = provider.list_attachments(&t.id).await
     {
-        let atts: Vec<_> = atts.into_iter().filter(|a| !a.is_inline).collect();
         if !atts.is_empty() {
             let names: Vec<String> = atts
                 .iter()

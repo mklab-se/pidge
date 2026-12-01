@@ -203,9 +203,9 @@ all appointments today", ...).
 | Tool | What it does |
 |---|---|
 | `mail_inbox` | The state of the inbox: "anything new?", "anything important?" (`importance=high`), "help me go through it" (`scope=unread`, `all`). Numbers and a deck: the mail in groups (`g4`) with a suggestion each, times compared with the calendar, parcels with where they are. `next=true` for the next deck. |
-| `mail_find` | Something in particular, by words, sender, time, folder, kind, category, importance, unread, flagged or attachments. Alternatives in one call (`text="invoice OR faktura"`, `from="npm, GitHub"`). `kind=delivery` answers per parcel, `happening=true` lists mail about something that happens at a time, `everywhere=true` also asks the mail service, `count_only` for "how many". |
+| `mail_find` | Something in particular, by words, sender, time, folder, kind, category, importance, unread, flagged or attachments. Alternatives in one call (`text="invoice OR faktura"`, `from="npm, GitHub"`). `kind=delivery` answers per parcel (carrier, tracking number, expected time and tracking link, read from the mails), `happening=true` lists mail about something that happens at a time, `everywhere=true` also asks the mail service, `count_only` for "how many". |
 | `mail_read` | Up to 10 messages, or a conversation with `thread=true`, internet headers with `headers=true`; shows attachments, times compared with the calendar and, for invitations, the event id. Long tracking links are cut to where they lead (`links=true` for all of them). |
-| `mail_act` | Archive, delete, read, unread, flag, unflag, move, categorize, file or unsubscribe, on ids and groups or on a description (`kind=promotion`). `actions=[...]` does several things at once, `next=true` brings the next deck, `always=sender` or `kind` makes it a standing rule. Categorizing teaches pidge. |
+| `mail_act` | Archive, delete, read, unread, flag, unflag, move, categorize, file or unsubscribe, on ids and groups or on a description (`kind=promotion`). `actions=[...]` does several things at once, `next=true` brings the next deck, `always=sender` or `kind` makes it a standing rule; `next=true` alone deals the next deck. Categorizing teaches pidge. |
 | `mail_draft` | Write or revise a draft (new, reply, reply_all, forward); recipients may be names of people the user mails with. Returns `d4` and a preview; `send=true` also sends it. |
 | `mail_send` | Sends a draft (`action=approve` for a sensitive one, `cancel`, `now`, `status`). |
 | `mail_attachment` | An attachment as text (documents converted to Markdown), or `mode=save` for a download link (hosted) or a file in Downloads (local). |
@@ -245,9 +245,23 @@ How the tools behave together:
   sensitive mail goes out (with the mail in it) and before a calendar change e-mails other people. The
   agent cannot answer it. Other clients work as before: the agent asks, and sends `action=approve` or
   `plan=p5`. A question can be answered once, within 15 minutes, by the user it was put to.
+- **Cards (MCP Apps).** In clients that draw them (`io.modelcontextprotocol/ui`), `mail_inbox` and
+  `mail_act` answers come with the deck as a card: each group with its messages and buttons
+  (archive, delete, mark read, next). A draft comes with a Send button, and a question (sensitive
+  mail, a meeting change that e-mails others) with Yes and No. pidge builds every card from the
+  answer, not the model, and the text answer stays complete. The buttons answer through
+  `pidge_card`, a tool only the card may call: such clients keep it out of the model's list, and its
+  single-use token travels only in the result's `_meta`. A button stops working when the draft
+  changes, once pressed and after 15 minutes. Cards show mail as text only and load nothing from the
+  internet.
+- **Tasks.** In clients with the Tasks extension, searching the whole mailbox (`everywhere=true`)
+  and reading an attachment run as a task: the search is not cut short after 4 seconds. A task is
+  seen, changed and stopped only by its own user, and forgotten 15 minutes after it ends.
 - **Skills.** Clients with the Skills over MCP extension can load `pidge-inbox`, `pidge-mail` and
   `pidge-calendar`, which say how to go about each in more words than the instructions.
 - **Log.** Each call names the client's protocol version and what it can do (extensions, forms).
+  Questions are logged with the answer and how it was given (form or card), skills with when they are
+  read.
 
 See [`deploy/azure/README.md`](../deploy/azure/README.md#tools) for the full
 behaviour notes (thread mode, reply recipients, rate limits, attachment

@@ -29,13 +29,13 @@ crates/
   pidge-engine/   # Every operation, once: `ops/` (mail_inbox, mail_find, mail_read, mail_act, mail_draft,
                   # mail_send, mail_attachment, calendar_agenda/act/availability, undo, settings),
                   # `registry.rs` (op defs + JSON Schema, run with notes), `ctx.rs` (`User`, the `Host` seam,
-                  # background worker), `queue.rs` (every change: instructions, retries, undo), `sync.rs`
+                  # background worker, `User::message` = bodies read once and kept, 4 requests per mailbox), `queue.rs` (every change: instructions, retries, undo), `sync.rs`
                   # (also the keeper that syncs between calls), `kinds.rs` + `classify.rs` (rules, signals,
                   # importance, optional Ailloy eval), `dates.rs` + `happenings.rs` (times in mail, calendar
                   # mirror), `delivery.rs` (parcels), `rules.rs` ("always do that"), `outbox.rs` (risk-based
                   # send hold), `prefs.rs`, `render.rs` (untrusted wrapper), `playbooks.rs` (MCP instructions
-                  # + SKILL.md), `activity.rs` (the log), `mcp.rs` + `skills.rs`
-                  # (feature `mcp`: the rmcp handler, questions to the user, skills)
+                  # + SKILL.md), `activity.rs` (the log), `mcp.rs` + `skills.rs` + `cards.rs` + `card.html`
+                  # (feature `mcp`: the rmcp handler, questions to the user, skills, cards, tasks)
   pidge/          # CLI: `dynamic.rs` builds `pidge mail|calendar|accounts ...` from the registry; `cli.rs` the
                   # fixed commands (account, mcp serve/connect/status/logout, ai, skill, op, completion);
                   # `local.rs` = `LocalHost` (config.yaml mailboxes, Downloads, markitdown if installed,
@@ -59,6 +59,8 @@ deploy/azure/     # Bicep + deploy.sh + Dockerfile for pidge-mcp on Container Ap
 - **Sending:** only `mail_send` sends, only drafts, through `outbox.rs`: risk assessment (recipients, first contact, forwards, attachments, identity/card numbers, the user's AI) sets a 10 s / 30 s / 2 min hold or approval. The hourly cap (`policy.sends_per_hour`, default 30) counts sends, invitations, cancellations, RSVP messages and unsubscribe e-mails.
 - **The user's own yes:** an operation that needs one returns `Output::asking(Ask)`. `registry::asking()` says how to get it: `InChat` (the agent asks, as ever), `CanAsk` (the MCP client can put a form to the user: `mcp.rs` does, and an agent's `approve`/`plan` does not count) or `Said` (they just answered yes). Questions are docs of the user, single use, 15 min; `requestState` is only their random name.
 - **Skills over MCP:** `skills.rs`, static `SKILL.md`s; the instructions stay complete for clients without skills.
+- **Cards (MCP Apps):** one view, `ui://pidge/card` (`card.html`, text only, nothing loaded from outside), on the tools in `cards::TOOLS`. The card's data and a button's single-use token go in the result's `_meta` (`se.mklab.pidge/card`), never in the text. Buttons answer through `pidge_card` (visibility `app`, listed only to clients that draw cards); a press runs the question's operation as `Asking::Said`. A draft's button dies when the draft changes (`press-of` doc).
+- **Tasks:** `mcp::long_running` calls run as MCP tasks for clients that declare them (`registry::patiently` lifts the search budget); `TASK_OWNERS` keeps each task to its user.
 - **Decks:** `ops/inbox.rs` deals the inbox in groups from a session (doc `deck`); `mail_act next=true` answers with the next one.
 - **Classification:** kind (fixed set), category (the user's, with rules and examples) and importance (with reasons) per message, stored in the index with their source (rule, signal, ai, harness). Changing categories or rules resets them (`reset_classifications`).
 - **Untrusted content:** bodies, previews, converted attachments and quoted text go out inside `<untrusted-email-content>` via `render::untrusted`; header fields through `render::one_line`/`inline`.

@@ -264,6 +264,176 @@ pub fn parcels(items: &[Stored]) -> Vec<Parcel<'_>> {
     out
 }
 
+/// Read new delivery mail ahead, in the background, so that "where are my
+/// parcels?" answers from the index. Servers only: the CLI reads when asked.
+pub async fn read_ahead(user: &std::sync::Arc<crate::ctx::User>) {
+    if user.frontend() == crate::ctx::Frontend::Cli {
+        return;
+    }
+    let Ok(recent) = user.store.query(&pidge_store::Filter {
+        since: Some(chrono::Utc::now() - chrono::Duration::days(21)),
+        kinds: vec!["delivery".into()],
+        limit: Some(60),
+        ..Default::default()
+    }) else {
+        return;
+    };
+    let mut read = 0;
+    for s in recent {
+        if read == 10 {
+            break;
+        }
+        if status(&s.item).is_none()
+            || matches!(
+                user.store
+                    .get_body::<serde_json::Value>(&s.item.account, &s.item.id),
+                Ok(Some(_))
+            )
+        {
+            continue;
+        }
+        read += 1;
+        let _ = user.message(&s.item.account, &s.item.id).await;
+    }
+}
+
+// ---- what the mail itself says ----------------------------------------------
+
+/// What a delivery mail's text tells: who carries it, its number, when it
+/// is expected and where to follow it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Details {
+    pub carrier: Option<&'static str>,
+    pub tracking: Option<String>,
+    pub expected: Option<pidge_store::Happening>,
+    pub link: Option<String>,
+}
+
+impl Details {
+    /// Fill what is missing from an older mail about the same parcel.
+    pub fn or(mut self, older: &Details) -> Details {
+        self.carrier = self.carrier.or(older.carrier);
+        if self.tracking.is_none() {
+            self.tracking.clone_from(&older.tracking);
+        }
+        if self.expected.is_none() {
+            self.expected.clone_from(&older.expected);
+        }
+        if self.link.is_none() {
+            self.link.clone_from(&older.link);
+        }
+        self
+    }
+}
+
+/// Carriers by what their mail or text says, with the name to show.
+const CARRIER_NAMES: &[(&str, &str)] = &[
+    ("postnord", "PostNord"),
+    ("dhl", "DHL"),
+    ("fedex", "FedEx"),
+    ("ups", "UPS"),
+    ("bring", "Bring"),
+    ("budbee", "Budbee"),
+    ("instabox", "Instabox"),
+    ("instabee", "Instabox"),
+    ("early bird", "Early Bird"),
+    ("earlybird", "Early Bird"),
+    ("schenker", "DB Schenker"),
+    ("airmee", "Airmee"),
+    ("gls", "GLS"),
+    ("dpd", "DPD"),
+    ("best transport", "Best Transport"),
+    ("hermes", "Hermes"),
+    ("royal mail", "Royal Mail"),
+    ("usps", "USPS"),
+];
+
+static LABELLED_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(?:spårningsnummer|spårningsid|spårningskod|sändningsnummer|sändnings-id|kollinummer|kolli-id|kollinr|försändelse-?id|försändelsenummer|paketnummer|tracking\s*(?:number|no\.?|id|code|#)|shipment\s*(?:number|id)|waybill)\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{7,34})",
+    )
+    .expect("valid")
+});
+static UPS_NUMBER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b1Z[0-9A-Z]{16}\b").expect("valid"));
+/// The postal standard: two letters, nine digits, two letters (RR123456789SE).
+static POSTAL_NUMBER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b[A-Z]{2}\d{9}[A-Z]{2}\b").expect("valid"));
+static LONG_NUMBER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b\d{10,22}\b").expect("valid"));
+static EXPECTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)beräknad leverans|beräknat leveransdatum|förväntad leverans|leveransdatum|levereras|leverans mellan|kommer fram|estimated delivery|expected delivery|scheduled delivery|delivery date|arriving|arrives|will be delivered",
+    )
+    .expect("valid")
+});
+static TRACK_LINK: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)https?://[^\s)>\]]*(?:track|spar|spår|tracking)[^\s)>\]]*").expect("valid")
+});
+
+fn carrier_in(text: &str) -> Option<&'static str> {
+    let lower = text.to_lowercase();
+    // A short name counts as a word of its own ("ups", not "groups").
+    let word = |w: &str| {
+        lower.match_indices(w).any(|(i, _)| {
+            let before = lower[..i].chars().next_back();
+            let after = lower[i + w.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        })
+    };
+    CARRIER_NAMES
+        .iter()
+        .find(|(w, _)| {
+            if w.len() <= 4 {
+                word(w)
+            } else {
+                lower.contains(w)
+            }
+        })
+        .map(|(_, name)| *name)
+}
+
+/// Read what a delivery mail says. `text` is its subject and body.
+pub fn details(
+    from: &str,
+    text: &str,
+    received: chrono::DateTime<chrono::Utc>,
+    tz: chrono_tz::Tz,
+) -> Details {
+    let domain = from.rsplit('@').next().unwrap_or("");
+    let carrier = carrier_in(&domain.replace('.', " ")).or_else(|| carrier_in(text));
+    let tracking = LABELLED_NUMBER
+        .captures(text)
+        .map(|c| c[1].to_string())
+        .filter(|n| n.chars().any(|c| c.is_ascii_digit()))
+        .or_else(|| UPS_NUMBER.find(text).map(|m| m.as_str().to_string()))
+        .or_else(|| POSTAL_NUMBER.find(text).map(|m| m.as_str().to_string()))
+        .or_else(|| {
+            // A bare long number counts only in a carrier's own mail.
+            carrier_in(&domain.replace('.', " "))
+                .and_then(|_| LONG_NUMBER.find(text).map(|m| m.as_str().to_string()))
+        });
+    let expected = EXPECTED.find_iter(text).find_map(|m| {
+        let end = text[m.end()..]
+            .char_indices()
+            .nth(140)
+            .map_or(text.len(), |(i, _)| m.end() + i);
+        crate::dates::find(&text[m.start()..end], received, tz)
+            .into_iter()
+            .next()
+            .map(|f| f.when)
+    });
+    let link = TRACK_LINK
+        .find(text)
+        .map(|m| m.as_str().trim_end_matches(['.', ',']).to_string());
+    Details {
+        carrier,
+        tracking,
+        expected,
+        link,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -379,5 +549,42 @@ pub(crate) mod tests {
         ] {
             assert_eq!(at(from, subject), None, "{subject}");
         }
+    }
+
+    #[test]
+    fn details_find_number_carrier_and_time() {
+        let tz = chrono_tz::Europe::Stockholm;
+        let at = chrono::DateTime::parse_from_rfc3339("2026-11-24T10:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let d = details(
+            "noreply@fedex.com",
+            "Din försändelse är på väg\nSpårningsnummer: 123456789012\nBeräknad leverans: 26 november 09:50-13:50\nhttps://www.fedex.com/fedextrack/?trknbr=123456789012",
+            at,
+            tz,
+        );
+        assert_eq!(d.carrier, Some("FedEx"));
+        assert_eq!(d.tracking.as_deref(), Some("123456789012"));
+        let when = d.expected.expect("a time");
+        assert_eq!(crate::dates::words(&when, tz), "Thu 26 Nov 09:50-13:50");
+        assert!(d.link.unwrap().contains("fedextrack"));
+
+        let ups = details(
+            "shop@example.com",
+            "Skickat med UPS. For parcel: 1Z999AA10123456784",
+            at,
+            tz,
+        );
+        assert_eq!(ups.carrier, Some("UPS"));
+        assert_eq!(ups.tracking.as_deref(), Some("1Z999AA10123456784"));
+
+        // A shop's order number is not a tracking number.
+        let shop = details(
+            "order@shop.example.com",
+            "Order 1234567890 is on its way",
+            at,
+            tz,
+        );
+        assert_eq!(shop.tracking, None);
     }
 }

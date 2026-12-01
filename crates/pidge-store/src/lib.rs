@@ -358,7 +358,15 @@ CREATE TABLE IF NOT EXISTS outbox (
 CREATE TABLE IF NOT EXISTS notes (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at INTEGER NOT NULL,
-    text TEXT NOT NULL
+    text TEXT NOT NULL,
+    keep_until INTEGER
+);
+CREATE TABLE IF NOT EXISTS bodies (
+    account TEXT NOT NULL,
+    id TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    json TEXT NOT NULL,
+    PRIMARY KEY (account, id)
 );
 CREATE TABLE IF NOT EXISTS sends (at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS people_hints (
@@ -502,10 +510,18 @@ impl Store {
                  DROP TABLE IF EXISTS undo; DROP TABLE IF EXISTS outbox; \
                  DROP TABLE IF EXISTS queue; DROP TABLE IF EXISTS pending; \
                  DROP TABLE IF EXISTS notes; DROP TABLE IF EXISTS sends; \
-                 DROP TABLE IF EXISTS people_hints;",
+                 DROP TABLE IF EXISTS people_hints; \
+                 DROP TABLE IF EXISTS bodies;",
             )?;
         }
         conn.execute_batch(SCHEMA)?;
+        // 3.2: news that goes stale ("Sent ...") is told only for a while.
+        let has_keep: bool = conn
+            .prepare("SELECT 1 FROM pragma_table_info('notes') WHERE name = 'keep_until'")?
+            .exists([])?;
+        if !has_keep {
+            conn.execute_batch("ALTER TABLE notes ADD COLUMN keep_until INTEGER;")?;
+        }
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -1379,6 +1395,9 @@ impl Store {
         )?;
         conn.execute("DELETE FROM notes WHERE created_at < ?1", [now - 24 * 3600])?;
         conn.execute("DELETE FROM sends WHERE at < ?1", [now - 24 * 3600])?;
+        drop(conn);
+        // Bodies are kept a week, and only the newest 2000.
+        self.prune_bodies(Utc::now() - chrono::Duration::days(7), 2000)?;
         Ok(())
     }
 
@@ -1679,15 +1698,70 @@ impl Store {
         Ok(())
     }
 
+    /// A line that is news only for a while (a send that went out): told at
+    /// the top of the next answer if that comes within `minutes`, else
+    /// dropped.
+    pub fn push_passing_note(&self, text: &str, minutes: i64) -> StoreResult<()> {
+        let now = Utc::now();
+        self.conn().execute(
+            "INSERT INTO notes (created_at, text, keep_until) VALUES (?1, ?2, ?3)",
+            params![ts(now), text, ts(now + chrono::Duration::minutes(minutes))],
+        )?;
+        Ok(())
+    }
+
     pub fn take_notes(&self) -> StoreResult<Vec<String>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT text FROM notes ORDER BY seq")?;
+        let mut stmt = conn.prepare(
+            "SELECT text FROM notes WHERE keep_until IS NULL OR keep_until >= ?1 ORDER BY seq",
+        )?;
         let notes: Vec<String> = stmt
-            .query_map([], |r| r.get(0))?
+            .query_map([ts(Utc::now())], |r| r.get(0))?
             .collect::<Result<_, _>>()?;
         drop(stmt);
         conn.execute("DELETE FROM notes", [])?;
         Ok(notes)
+    }
+
+    // ---- bodies -------------------------------------------------------------
+
+    /// A message as read before (a cache: what the mail service said then).
+    pub fn get_body<T: serde::de::DeserializeOwned>(
+        &self,
+        account: &str,
+        id: &str,
+    ) -> StoreResult<Option<T>> {
+        let json: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT json FROM bodies WHERE account = ?1 AND id = ?2",
+                params![account, id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
+    }
+
+    pub fn put_body<T: Serialize>(&self, account: &str, id: &str, body: &T) -> StoreResult<()> {
+        let json = serde_json::to_string(body)?;
+        self.conn().execute(
+            "INSERT INTO bodies (account, id, fetched_at, json) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(account, id) DO UPDATE SET fetched_at = excluded.fetched_at, json = excluded.json",
+            params![account, id, ts(Utc::now()), json],
+        )?;
+        Ok(())
+    }
+
+    /// Forget bodies read before `before`, and all but the newest `keep`.
+    pub fn prune_bodies(&self, before: DateTime<Utc>, keep: usize) -> StoreResult<usize> {
+        let conn = self.conn();
+        let mut n = conn.execute("DELETE FROM bodies WHERE fetched_at < ?1", [ts(before)])?;
+        n += conn.execute(
+            "DELETE FROM bodies WHERE rowid NOT IN \
+             (SELECT rowid FROM bodies ORDER BY fetched_at DESC LIMIT ?1)",
+            [keep as i64],
+        )?;
+        Ok(n)
     }
 
     // ---- send log ---------------------------------------------------------

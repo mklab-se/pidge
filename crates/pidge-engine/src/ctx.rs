@@ -169,10 +169,23 @@ pub struct User {
     pub(crate) own_instructions: std::sync::Mutex<Vec<i64>>,
     /// When the user's agent last called (seconds since the epoch).
     last_call: AtomicI64,
+    /// Reads in flight per mailbox: the mail service throttles a mailbox
+    /// that is asked too much at once.
+    lanes: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
     /// The task that keeps the index current.
     pub(crate) keeper: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// One outbox timer at a time.
     pub(crate) outbox_timer: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+/// Requests one mailbox gets at a time (Microsoft allows four).
+const LANES: usize = 4;
+
+/// A message as read, with the attachments that are not inline.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Read {
+    pub msg: pidge_core::FullMessage,
+    pub attachments: Vec<pidge_core::Attachment>,
 }
 
 impl User {
@@ -199,6 +212,7 @@ impl User {
             started: Utc::now(),
             own_instructions: std::sync::Mutex::new(Vec::new()),
             last_call: AtomicI64::new(0),
+            lanes: std::sync::Mutex::new(HashMap::new()),
             keeper: std::sync::Mutex::new(None),
             outbox_timer: std::sync::Mutex::new(None),
         })
@@ -259,6 +273,47 @@ impl User {
             self.host.outbox_due(at);
         }
         self.drain().await;
+    }
+
+    // ---- reading mail -------------------------------------------------------
+
+    /// A turn to ask one mailbox: at most [`LANES`] at a time.
+    pub async fn lane(&self, account: &str) -> tokio::sync::OwnedSemaphorePermit {
+        let sem = {
+            let mut lanes = self.lanes.lock().unwrap_or_else(|p| p.into_inner());
+            lanes
+                .entry(account.to_lowercase())
+                .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(LANES)))
+                .clone()
+        };
+        sem.acquire_owned().await.expect("lanes are never closed")
+    }
+
+    /// A message with its attachments, read once and then kept in the index
+    /// (a message does not change; a draft does and is always asked for).
+    pub async fn message(&self, account: &str, id: &str) -> OpResult<Read> {
+        if let Ok(Some(r)) = self.store.get_body::<Read>(account, id) {
+            return Ok(r);
+        }
+        let provider = self.provider(account)?;
+        let _turn = self.lane(account).await;
+        let msg = provider.get_message(id).await?;
+        let attachments = if msg.has_attachments {
+            provider
+                .list_attachments(id)
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|a| !a.is_inline)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let r = Read { msg, attachments };
+        if !r.msg.is_draft {
+            let _ = self.store.put_body(account, id, &r);
+        }
+        Ok(r)
     }
 
     // ---- providers --------------------------------------------------------

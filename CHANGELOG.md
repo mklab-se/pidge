@@ -2,6 +2,38 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.2.0] - 2026-12-01
+
+What the activity log of the first week of 3.x showed, and cards and tasks from MCP 2026-07-28.
+Refresh the pidge connection in each client to get the cards.
+
+### Added
+
+- **Cards (MCP Apps):** in clients that draw them, the inbox deck comes with buttons per group
+  (archive, delete, mark read, next), a draft with a Send button, and a question with Yes and No.
+  A press is the user's own answer; the text answer stays complete for every other client.
+- **Tasks:** searching the whole mailbox and reading attachments run as MCP tasks in clients that
+  support them, without the 4 second limit.
+- **Parcels in one call:** `mail_find kind=delivery` reads the delivery mails itself and tells each
+  parcel's carrier, tracking number, expected time and tracking link. Mails from the shop and the
+  carrier about one parcel are one parcel. New delivery mail is read ahead in the background.
+- The log says when a client reads a skill, and how a question was answered (form or card).
+
+### Changed
+
+- **A message is read from the mail service once,** then kept in the index for a week, and at most
+  four requests go to one mailbox at a time. Reading ten messages took 9 to 10 seconds.
+- A search of the whole mailbox that runs out of time goes on in the background: the same call a
+  minute later has the rest.
+- "Sent ..." is told at the top of the next answer only within half an hour; failures still wait.
+- `mail_act next=true` alone deals the next deck.
+
+### Fixed
+
+- Mail that cannot be answered (a closed case, "do not reply") no longer asks for a reply.
+- Mail the user has answered since (in the conversation, or to the sender) no longer waits for an
+  answer.
+
 ## [3.1.0] - 2026-11-25
 
 More of the MCP specification 2026-07-28. Clients that do not know the new parts work as before.

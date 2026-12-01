@@ -8,15 +8,17 @@ use std::time::Instant;
 
 use async_trait::async_trait;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities, ContentBlock,
-    ElicitRequest, ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationSchema,
-    GetSkillRequestParams, GetSkillResult, Implementation, InputRequest, InputRequests,
-    InputRequiredResult, JsonObject, ListResourcesResult, ListSkillsResult, ListToolsResult,
-    PaginatedRequestParams, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
-    ReadResourceResult, ResourceContents, ResultType, ServerCapabilities, ServerConfig, Tool,
-    ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, CallToolResult, CancelTaskParams, ClientCapabilities,
+    ContentBlock, CreateTaskResult, ElicitRequest, ElicitRequestParams, ElicitResult,
+    ElicitationAction, ElicitationSchema, GetSkillRequestParams, GetSkillResult, GetTaskParams,
+    GetTaskResult, Implementation, InputRequest, InputRequests, InputRequiredResult, JsonObject,
+    ListResourcesResult, ListSkillsResult, ListToolsResult, MetaObject, PaginatedRequestParams,
+    ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    ResourceContents, ResultType, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+    UpdateTaskParams,
 };
 use rmcp::service::RequestContext;
+use rmcp::task_manager::{TaskManager, TaskOptions};
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
 use serde_json::Value;
 
@@ -24,8 +26,26 @@ use crate::ctx::User;
 use serde::{Deserialize, Serialize};
 
 use crate::activity::Client;
+use crate::cards;
 use crate::registry::{self, Ask, Asking, OpDef};
 use crate::skills;
+
+/// Work a client waits for as a task (MCP Tasks): one store for the
+/// process, each task with the user it is for.
+static TASKS: std::sync::LazyLock<TaskManager> = std::sync::LazyLock::new(TaskManager::new);
+static TASK_OWNERS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, String>>,
+> = std::sync::LazyLock::new(Default::default);
+/// How long a finished task's answer is kept.
+const TASK_TTL_MS: u64 = 15 * 60 * 1000;
+
+/// What a request's client can do beyond text.
+#[derive(Debug, Clone, Copy, Default)]
+struct Reach {
+    asking: Asking,
+    /// It draws cards (MCP Apps).
+    cards: bool,
+}
 
 /// Who a call is for.
 #[async_trait]
@@ -79,7 +99,70 @@ fn tool_of(op: &OpDef) -> Tool {
             .read_only(op.read_only)
             .destructive(false),
     );
+    if cards::TOOLS.contains(&op.name) {
+        tool.meta = Some(ui_meta(&["model", "app"]));
+    }
     tool
+}
+
+fn ui_meta(visibility: &[&str]) -> MetaObject {
+    let Value::Object(map) = serde_json::json!({
+        "ui": { "resourceUri": cards::URI, "visibility": visibility },
+    }) else {
+        unreachable!("an object")
+    };
+    MetaObject::from(map)
+}
+
+/// The tool behind a card's buttons. Only the card may call it: a client
+/// that draws cards keeps it from the model.
+fn press_tool() -> Tool {
+    let Value::Object(schema) = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "token": { "type": "string", "description": "The button's token." },
+            "answer": { "type": "string", "enum": ["yes", "no"] },
+        },
+        "required": ["token", "answer"],
+    }) else {
+        unreachable!("an object")
+    };
+    let mut tool = Tool::new(
+        cards::PRESS_TOOL,
+        "The user pressed a button in a pidge card. Called by the card only.",
+        Arc::new(schema),
+    );
+    tool.meta = Some(ui_meta(&["app"]));
+    tool
+}
+
+/// Whether the client of a request draws cards.
+fn draws_cards(context: &RequestContext<RoleServer>) -> bool {
+    context
+        .meta
+        .client_capabilities()
+        .or_else(|| context.client_capabilities())
+        .and_then(|c| c.extensions)
+        .is_some_and(|e| e.contains_key(cards::EXTENSION))
+}
+
+/// Whether the client of a request waits for tasks.
+fn takes_tasks(context: &RequestContext<RoleServer>) -> bool {
+    context
+        .meta
+        .client_capabilities()
+        .or_else(|| context.client_capabilities())
+        .is_some_and(|c| c.supports_tasks())
+}
+
+/// Calls that can take long enough to be a task: searching the whole
+/// mailbox, and reading an attachment (documents are converted).
+fn long_running(name: &str, args: &Value) -> bool {
+    match name {
+        "mail_find" => args.get("everywhere").and_then(Value::as_bool) == Some(true),
+        "mail_attachment" => args.get("mode").and_then(Value::as_str) != Some("save"),
+        _ => false,
+    }
 }
 
 /// A tool pidge does not have. Before 3.0 some had other names, and a client
@@ -205,20 +288,49 @@ impl<S: UserSource> PidgeServer<S> {
         name: &str,
         args: Value,
         client: Option<&Client>,
-        asking: Asking,
+        reach: Reach,
     ) -> CallToolResponse {
         let Some(op) = self.ops.iter().find(|o| o.name == name) else {
             return CallToolResult::error(vec![ContentBlock::text(unknown_tool(name))]).into();
         };
-        match registry::run_from(user, op, args, client, asking).await {
+        // A card's Send button is for the draft as it was shown: a change
+        // to the draft, or sending it otherwise, takes the button away.
+        if matches!(name, "mail_draft" | "mail_send")
+            && let Some(d) = args.get("draft").and_then(Value::as_str)
+        {
+            forget_press(user, d.trim());
+        }
+        match registry::run_from(user, op, args, client, reach.asking).await {
             Ok(out) => {
-                if asking == Asking::CanAsk
-                    && let Some(ask) = out.ask
+                if reach.asking == Asking::CanAsk
+                    && let Some(ask) = out.ask.clone()
                     && let Some(question) = self.put(user, name, ask)
                 {
                     return question.into();
                 }
-                said(out.text).into()
+                let mut result = said(out.text.clone());
+                if reach.cards && cards::TOOLS.contains(&name) {
+                    let ask = out.ask.clone().or_else(|| {
+                        (name == "mail_draft")
+                            .then(|| cards::send_ask(&out))
+                            .flatten()
+                    });
+                    let press = ask.and_then(|a| {
+                        let token = keep_question(user, name, &a)?;
+                        Some(cards::press_for(token, &a))
+                    });
+                    if let Some(card) = cards::card(name, &out, press.as_ref()) {
+                        let mut meta = JsonObject::new();
+                        meta.insert(cards::META_KEY.into(), card);
+                        result.meta = Some(MetaObject::from(meta));
+                        if press.is_some() {
+                            result.content.push(ContentBlock::text(
+                                "The user can also answer with the button in the card shown with this answer.",
+                            ));
+                        }
+                    }
+                }
+                result.into()
             }
             Err(e) => {
                 CallToolResult::error(vec![ContentBlock::text(format!("Error: {}", e.full()))])
@@ -231,19 +343,8 @@ impl<S: UserSource> PidgeServer<S> {
     /// random name for it; the question stays here, with this user.
     fn put(&self, user: &Arc<User>, tool: &str, ask: Ask) -> Option<InputRequiredResult> {
         let schema = form(&ask).ok()?;
-        let id = format!("{:032x}", rand::random::<u128>());
         let message = ask.message.clone();
-        user.store
-            .put_doc(
-                "question",
-                &id,
-                &Question {
-                    asked_in: tool.to_string(),
-                    ask,
-                },
-                Some(chrono::Utc::now() + chrono::Duration::minutes(QUESTION_MINUTES)),
-            )
-            .ok()?;
+        let id = keep_question(user, tool, &ask)?;
         let mut requests = InputRequests::new();
         requests.insert(
             QUESTION.into(),
@@ -292,14 +393,67 @@ impl<S: UserSource> PidgeServer<S> {
         let no = answer
             .as_ref()
             .is_some_and(|a| a.action != ElicitationAction::Cancel);
+        self.decide(user, ask, yes, no, client, "form").await
+    }
+
+    /// The user pressed a card's button.
+    async fn pressed(
+        &self,
+        user: &Arc<User>,
+        args: &Value,
+        client: Option<&Client>,
+    ) -> CallToolResult {
+        let token = args.get("token").and_then(Value::as_str).unwrap_or("");
+        let yes = args.get("answer").and_then(Value::as_str) == Some("yes");
+        let question = (!token.is_empty())
+            .then(|| {
+                user.store
+                    .get_doc::<Question>("question", token)
+                    .ok()
+                    .flatten()
+            })
+            .flatten();
+        let Some(Question { ask, .. }) = question else {
+            return CallToolResult::error(vec![ContentBlock::text(
+                "This button is no longer valid: the draft changed or the question was answered. Ask again in the chat.",
+            )]);
+        };
+        let _ = user.store.delete_doc("question", token);
+        if let Some(d) = ask.input.get("draft").and_then(Value::as_str) {
+            let _ = user.store.delete_doc("press-of", d);
+        }
+        self.decide(user, ask, yes, !yes, client, "card").await
+    }
+
+    /// Carry out the user's answer to a question.
+    async fn decide(
+        &self,
+        user: &Arc<User>,
+        ask: Ask,
+        yes: bool,
+        no: bool,
+        client: Option<&Client>,
+        how: &str,
+    ) -> CallToolResult {
         let word = match (yes, no) {
             (true, _) => "yes",
             (_, true) => "no",
             _ => "none",
         };
-        user.record(crate::activity::ask_line(client, &ask.tool, word))
-            .await;
-        let run = |input: Value, asking| self.run(user, &ask.tool, input, client, asking);
+        let line = crate::activity::ask_line(client, &ask.tool, word, how);
+        user.record(line).await;
+        let run = |input: Value, asking| {
+            self.run(
+                user,
+                &ask.tool,
+                input,
+                client,
+                Reach {
+                    asking,
+                    cards: false,
+                },
+            )
+        };
         let done = match (yes, no, ask.on_no.clone()) {
             (true, _, _) => run(ask.input.clone(), Asking::Said).await,
             (_, true, Some(input)) => run(input, Asking::InChat).await,
@@ -320,24 +474,118 @@ impl<S: UserSource> PidgeServer<S> {
     }
 }
 
+impl<S: UserSource> PidgeServer<S> {
+    /// Run a long call as a task the client waits for, without cutting the
+    /// slow part short.
+    fn as_task(
+        &self,
+        user: Arc<User>,
+        name: String,
+        args: Value,
+        client: Option<Client>,
+        reach: Reach,
+    ) -> CallToolResponse {
+        let me = self.clone();
+        let owner = user.key.clone();
+        let task = TASKS.spawn(
+            TaskOptions::new()
+                .with_ttl_ms(TASK_TTL_MS)
+                .with_poll_interval_ms(1_000),
+            move |_ctx| {
+                Box::pin(async move {
+                    let response =
+                        registry::patiently(me.run(&user, &name, args, client.as_ref(), reach))
+                            .await;
+                    Ok(match response {
+                        CallToolResponse::Complete(r) => r,
+                        _ => said("Nothing was done."),
+                    })
+                })
+            },
+        );
+        if let Ok(mut owners) = TASK_OWNERS.lock() {
+            owners.insert(task.task_id.clone(), owner);
+        }
+        CallToolResponse::Task(CreateTaskResult::new(task))
+    }
+
+    /// A task is only its own user's: another's is unknown.
+    async fn own_task(
+        &self,
+        task_id: &str,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<(), McpError> {
+        let user = self
+            .source
+            .user(context)
+            .await
+            .map_err(|m| McpError::invalid_request(m, None))?;
+        let owner = TASK_OWNERS
+            .lock()
+            .ok()
+            .and_then(|o| o.get(task_id).cloned());
+        if owner.as_deref() == Some(user.key.as_str()) {
+            Ok(())
+        } else {
+            Err(McpError::invalid_params(
+                format!("unknown task {task_id}"),
+                None,
+            ))
+        }
+    }
+}
+
+/// Keep a question for the user's answer; its random name is the token.
+fn keep_question(user: &Arc<User>, tool: &str, ask: &Ask) -> Option<String> {
+    let id = format!("{:032x}", rand::random::<u128>());
+    let until = chrono::Utc::now() + chrono::Duration::minutes(QUESTION_MINUTES);
+    user.store
+        .put_doc(
+            "question",
+            &id,
+            &Question {
+                asked_in: tool.to_string(),
+                ask: ask.clone(),
+            },
+            Some(until),
+        )
+        .ok()?;
+    if let Some(d) = ask.input.get("draft").and_then(Value::as_str) {
+        forget_press(user, d);
+        let _ = user.store.put_doc("press-of", d, &id, Some(until));
+    }
+    Some(id)
+}
+
+/// The draft's open button, if any, stops working.
+fn forget_press(user: &User, draft: &str) {
+    if let Ok(Some(token)) = user.store.get_doc::<String>("press-of", draft) {
+        let _ = user.store.delete_doc("question", &token);
+        let _ = user.store.delete_doc("press-of", draft);
+    }
+}
+
 impl<S: UserSource> ServerHandler for PidgeServer<S> {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(
-            ServerCapabilities::builder()
-                .enable_tools()
-                .enable_resources()
-                .enable_skills()
-                .build(),
-        )
-        .with_server_info({
-            let mut info = Implementation::new("pidge", env!("CARGO_PKG_VERSION"));
-            info.title = Some("pidge".into());
-            info.description = Some("The user's e-mail and calendar, for AI agents".into());
-            info.website_url = Some("https://github.com/mklab-se/pidge".into());
-            info
-        })
-        .with_protocol_version(ProtocolVersion::LATEST)
-        .with_instructions(self.instructions.clone())
+        let mut caps = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .enable_skills()
+            .enable_tasks()
+            .build();
+        caps.extensions
+            .get_or_insert_with(Default::default)
+            .insert(cards::EXTENSION.to_string(), JsonObject::new());
+        ServerConfig::new(caps)
+            .with_server_info({
+                let mut info = Implementation::new("pidge", env!("CARGO_PKG_VERSION"));
+                info.title = Some("pidge".into());
+                info.description = Some("The user's e-mail and calendar, for AI agents".into());
+                info.website_url = Some("https://github.com/mklab-se/pidge".into());
+                info
+            })
+            .with_protocol_version(ProtocolVersion::LATEST)
+            .with_instructions(self.instructions.clone())
     }
 
     async fn call_tool(
@@ -360,9 +608,19 @@ impl<S: UserSource> ServerHandler for PidgeServer<S> {
                         .await
                         .into()
                 }
+                None if name == cards::PRESS_TOOL => {
+                    self.pressed(&user, &args, client.as_ref()).await.into()
+                }
                 None => {
-                    let asking = asking_of(&context);
-                    self.run(&user, &name, args, client.as_ref(), asking).await
+                    let reach = Reach {
+                        asking: asking_of(&context),
+                        cards: draws_cards(&context),
+                    };
+                    if takes_tasks(&context) && long_running(&name, &args) {
+                        self.as_task(user, name.clone(), args, client.clone(), reach)
+                    } else {
+                        self.run(&user, &name, args, client.as_ref(), reach).await
+                    }
                 }
             },
             Err(msg) => CallToolResult::error(vec![ContentBlock::text(msg)]).into(),
@@ -370,6 +628,7 @@ impl<S: UserSource> ServerHandler for PidgeServer<S> {
         let outcome = match &response {
             CallToolResponse::Complete(r) if r.is_error == Some(true) => "tool_error",
             CallToolResponse::Complete(_) => "ok",
+            CallToolResponse::Task(_) => "task",
             _ => "asked",
         };
         self.source
@@ -405,19 +664,44 @@ impl<S: UserSource> ServerHandler for PidgeServer<S> {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, McpError> {
-        Ok(ListResourcesResult::with_all_items(
-            skills::all()
-                .iter()
-                .map(skills::PidgeSkill::resource)
-                .collect(),
-        ))
+        let mut all: Vec<Resource> = skills::all()
+            .iter()
+            .map(skills::PidgeSkill::resource)
+            .collect();
+        all.push(
+            Resource::new(cards::URI, "pidge card")
+                .with_description("The view pidge's answers are drawn with, with buttons")
+                .with_mime_type(cards::MIME),
+        );
+        Ok(ListResourcesResult::with_all_items(all))
     }
 
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
+        if request.uri == cards::URI {
+            let Value::Object(meta) = serde_json::json!({
+                "ui": { "prefersBorder": true, "csp": {} },
+            }) else {
+                unreachable!("an object")
+            };
+            return Ok(ReadResourceResult::new(vec![
+                ResourceContents::text(cards::html(), cards::URI)
+                    .with_mime_type(cards::MIME)
+                    .with_meta(MetaObject::from(meta)),
+            ])
+            .into());
+        }
+        // Which skills are read, to learn whether clients use them.
+        if skills::find(&request.uri).is_some()
+            && let Ok(user) = self.source.user(&context).await
+        {
+            let client = caller(self.source.as_ref(), &context);
+            user.record(crate::activity::read_line(client.as_ref(), &request.uri))
+                .await;
+        }
         skills::find(&request.uri)
             .map(|s| {
                 ReadResourceResult::new(vec![
@@ -431,11 +715,16 @@ impl<S: UserSource> ServerHandler for PidgeServer<S> {
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
+        let mut tools = self.tools.as_ref().clone();
+        // Only a client that draws cards keeps the button tool from the model.
+        if draws_cards(&context) {
+            tools.push(press_tool());
+        }
         Ok(ListToolsResult {
             result_type: Some(ResultType::COMPLETE),
-            tools: self.tools.as_ref().clone(),
+            tools,
             meta: None,
             next_cursor: None,
             ttl_ms: None,
@@ -444,6 +733,36 @@ impl<S: UserSource> ServerHandler for PidgeServer<S> {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
+        if name == cards::PRESS_TOOL {
+            return Some(press_tool());
+        }
         self.tools.iter().find(|t| t.name == name).cloned()
+    }
+
+    async fn get_task(
+        &self,
+        request: GetTaskParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetTaskResult, McpError> {
+        self.own_task(&request.task_id, &context).await?;
+        TASKS.get_task(&request.task_id).map(GetTaskResult::new)
+    }
+
+    async fn update_task(
+        &self,
+        request: UpdateTaskParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<(), McpError> {
+        self.own_task(&request.task_id, &context).await?;
+        TASKS.update_task(&request.task_id, request.input_responses)
+    }
+
+    async fn cancel_task(
+        &self,
+        request: CancelTaskParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<(), McpError> {
+        self.own_task(&request.task_id, &context).await?;
+        TASKS.cancel_task(&request.task_id)
     }
 }

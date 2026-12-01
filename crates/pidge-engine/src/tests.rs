@@ -34,6 +34,8 @@ struct Fake {
     now_called: Mutex<Vec<(String, String)>>,
     found: Mutex<Vec<MailItem>>,
     bodies: Mutex<Vec<(String, String)>>,
+    /// Messages read from the mailbox.
+    gets: Mutex<usize>,
 }
 
 pub(crate) const ME: &str = "me@example.se";
@@ -183,6 +185,7 @@ impl Provider for Fake {
             .collect())
     }
     async fn get_message(&self, id: &str) -> ProviderResult<FullMessage> {
+        *self.gets.lock().unwrap() += 1;
         let m = self
             .mail
             .lock()
@@ -2219,4 +2222,403 @@ mod questions {
         let ask = lines.iter().find(|l| l["kind"] == "ask").unwrap();
         assert_eq!(ask["answer"], "no");
     }
+
+    // ---- cards (MCP Apps) and tasks ------------------------------------------
+
+    fn cards() -> RequestContext<rmcp::RoleServer> {
+        context(
+            NEW,
+            json!({ "extensions": { "io.modelcontextprotocol/ui": { "mimeTypes": ["text/html;profile=mcp-app"] } } }),
+        )
+    }
+
+    fn card(r: &CallToolResponse) -> Value {
+        let CallToolResponse::Complete(r) = r else {
+            panic!("not complete");
+        };
+        let meta = r.meta.as_ref().expect("a card");
+        meta.0[crate::cards::META_KEY].clone()
+    }
+
+    fn press(token: &str, answer: &str) -> Value {
+        json!({ "token": token, "answer": answer })
+    }
+
+    #[tokio::test]
+    async fn a_drafts_send_button_sends_it_once() {
+        let (user, host) = setup_logged().await;
+        let server = crate::mcp::PidgeServer::new(Source(user.clone()));
+        call(&user, "mail_find", json!({})).await.unwrap();
+        let r = tool(
+            &server,
+            cards(),
+            "mail_draft",
+            json!({ "kind": "new", "to": ["anna@example.se"], "subject": "Hej", "body": "Ses i morgon" }),
+            None,
+        )
+        .await;
+        let c = card(&r);
+        assert_eq!(c["kind"], "draft");
+        assert_eq!(c["data"]["body"], "Ses i morgon");
+        let token = c["press"]["token"].as_str().unwrap().to_string();
+        assert!(!text(&r).contains(&token), "the token is for the card only");
+
+        let r = tool(&server, cards(), "pidge_card", press(&token, "yes"), None).await;
+        let said = text(&r);
+        assert!(
+            said.starts_with("On its way") || said.starts_with("Sent"),
+            "{said}"
+        );
+        let r = tool(&server, cards(), "pidge_card", press(&token, "yes"), None).await;
+        assert!(text(&r).contains("no longer valid"), "{}", text(&r));
+        user.drain().await;
+        let lines = logged(&host);
+        assert!(lines.iter().any(|l| l["via"] == "card"), "{lines:?}");
+    }
+
+    #[tokio::test]
+    async fn a_changed_draft_takes_the_button_away() {
+        let (user, _) = setup().await;
+        let server = crate::mcp::PidgeServer::new(Source(user.clone()));
+        call(&user, "mail_find", json!({})).await.unwrap();
+        let r = tool(
+            &server,
+            cards(),
+            "mail_draft",
+            json!({ "kind": "new", "to": ["anna@example.se"], "subject": "Hej", "body": "Ses i morgon" }),
+            None,
+        )
+        .await;
+        let c = card(&r);
+        let token = c["press"]["token"].as_str().unwrap().to_string();
+        let draft = c["data"]["draft"].as_str().unwrap().to_string();
+        tool(
+            &server,
+            context(NEW, json!({})),
+            "mail_draft",
+            json!({ "draft": draft, "body": "Ses aldrig" }),
+            None,
+        )
+        .await;
+        let r = tool(&server, cards(), "pidge_card", press(&token, "yes"), None).await;
+        assert!(text(&r).contains("no longer valid"), "{}", text(&r));
+    }
+
+    #[tokio::test]
+    async fn sensitive_mail_can_be_approved_with_a_button() {
+        let (user, fake) = setup().await;
+        let server = crate::mcp::PidgeServer::new(Source(user.clone()));
+        let draft = sensitive_draft(&user).await;
+        let r = tool(
+            &server,
+            cards(),
+            "mail_send",
+            json!({ "draft": draft }),
+            None,
+        )
+        .await;
+        assert!(text(&r).contains("Held for approval"), "{}", text(&r));
+        let c = card(&r);
+        assert_eq!(c["kind"], "ask");
+        assert!(
+            c["press"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("811218-9876")
+        );
+        let token = c["press"]["token"].as_str().unwrap().to_string();
+        assert!(fake.sent.lock().unwrap().is_empty());
+        // The agent's own approve is still a chat yes here; the button is the
+        // user's.
+        let r = tool(&server, cards(), "pidge_card", press(&token, "yes"), None).await;
+        assert!(text(&r).starts_with("Sent"), "{}", text(&r));
+        assert_eq!(fake.sent.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn no_button_stays_a_no() {
+        let (user, fake) = setup().await;
+        let server = crate::mcp::PidgeServer::new(Source(user.clone()));
+        let draft = sensitive_draft(&user).await;
+        let r = tool(
+            &server,
+            cards(),
+            "mail_send",
+            json!({ "draft": draft }),
+            None,
+        )
+        .await;
+        let token = card(&r)["press"]["token"].as_str().unwrap().to_string();
+        let r = tool(&server, cards(), "pidge_card", press(&token, "no"), None).await;
+        assert!(text(&r).contains("said no"), "{}", text(&r));
+        assert!(fake.sent.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_inbox_comes_as_a_deck_card() {
+        let (user, _) = setup().await;
+        let server = crate::mcp::PidgeServer::new(Source(user.clone()));
+        let r = tool(
+            &server,
+            cards(),
+            "mail_inbox",
+            json!({ "scope": "all" }),
+            None,
+        )
+        .await;
+        let c = card(&r);
+        assert_eq!(c["kind"], "deck");
+        let groups = c["data"]["groups"].as_array().unwrap();
+        assert!(
+            groups
+                .iter()
+                .any(|g| g["items"].as_array().is_some_and(|i| !i.is_empty()))
+        );
+        // Without cards, no card.
+        let r = tool(
+            &server,
+            context(NEW, json!({})),
+            "mail_inbox",
+            json!({ "scope": "all" }),
+            None,
+        )
+        .await;
+        let CallToolResponse::Complete(r) = r else {
+            panic!()
+        };
+        assert!(r.meta.is_none());
+    }
+
+    #[tokio::test]
+    async fn only_a_client_that_draws_cards_lists_the_button_tool() {
+        let (user, _) = setup().await;
+        let server = crate::mcp::PidgeServer::new(Source(user.clone()));
+        let names = |l: rmcp::model::ListToolsResult| {
+            l.tools
+                .iter()
+                .map(|t| t.name.to_string())
+                .collect::<Vec<_>>()
+        };
+        let with = names(server.list_tools(None, cards()).await.unwrap());
+        let without = names(
+            server
+                .list_tools(None, context(NEW, json!({})))
+                .await
+                .unwrap(),
+        );
+        assert!(with.contains(&"pidge_card".to_string()));
+        assert!(!without.contains(&"pidge_card".to_string()));
+        let t = server.get_tool("pidge_card").unwrap();
+        assert_eq!(
+            t.meta.unwrap().0["ui"]["visibility"],
+            json!(["app"]),
+            "the model never sees it"
+        );
+        let r = server
+            .read_resource(
+                rmcp::model::ReadResourceRequestParams::new(crate::cards::URI),
+                cards(),
+            )
+            .await
+            .unwrap();
+        let rmcp::model::ReadResourceResponse::Complete(r) = r else {
+            panic!("not complete");
+        };
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["contents"][0]["mimeType"], crate::cards::MIME);
+    }
+
+    #[tokio::test]
+    async fn a_long_search_is_a_task_only_its_user_can_see() {
+        let (user, _) = setup().await;
+        let server = crate::mcp::PidgeServer::new(Source(user.clone()));
+        let tasks = context(
+            NEW,
+            json!({ "extensions": { "io.modelcontextprotocol/tasks": {} } }),
+        );
+        let r = tool(
+            &server,
+            tasks,
+            "mail_find",
+            json!({ "everywhere": true, "text": "avtal" }),
+            None,
+        )
+        .await;
+        let CallToolResponse::Task(t) = r else {
+            panic!("not a task: {r:?}");
+        };
+        let id = t.task.task_id.clone();
+        let tasks = || {
+            context(
+                NEW,
+                json!({ "extensions": { "io.modelcontextprotocol/tasks": {} } }),
+            )
+        };
+        let mut finished = false;
+        for _ in 0..200 {
+            let got = server
+                .get_task(rmcp::model::GetTaskParams::new(&id), tasks())
+                .await
+                .unwrap();
+            let v = serde_json::to_value(&got).unwrap();
+            if v["status"] == "completed" {
+                finished = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(finished);
+        // Someone else asking for it: unknown.
+        let other = User::new(
+            "someone-else",
+            Arc::new(Store::in_memory().unwrap()),
+            Arc::new(MemoryPrefs::default()),
+            vec![],
+            Arc::new(TestHost {
+                frontend: Frontend::Mcp,
+                lines: Mutex::default(),
+            }),
+        );
+        let theirs = crate::mcp::PidgeServer::new(Source(other));
+        assert!(
+            theirs
+                .get_task(rmcp::model::GetTaskParams::new(&id), tasks())
+                .await
+                .is_err()
+        );
+        assert!(
+            theirs
+                .cancel_task(rmcp::model::CancelTaskParams::new(&id), tasks())
+                .await
+                .is_err()
+        );
+    }
+}
+
+// ---- 3.2 --------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_message_is_read_from_the_mailbox_once() {
+    let (user, fake) = setup().await;
+    call(&user, "mail_inbox", json!({})).await.unwrap();
+    sorted(&user).await;
+    let h = handle_of(&user, "a1");
+    let before = *fake.gets.lock().unwrap();
+    call(&user, "mail_read", json!({ "ids": [h.clone()] }))
+        .await
+        .unwrap();
+    let out = call(&user, "mail_read", json!({ "ids": [h] }))
+        .await
+        .unwrap();
+    assert!(out.text.contains("Re: Avtal"), "{}", out.text);
+    assert!(*fake.gets.lock().unwrap() - before <= 1);
+}
+
+#[tokio::test]
+async fn news_that_goes_stale_is_not_told_later() {
+    let (user, _) = setup().await;
+    user.store.push_passing_note("Sent old news.", -1).unwrap();
+    user.store
+        .push_passing_note("Sent fresh news.", 30)
+        .unwrap();
+    user.store.push_note("Archiving failed.").unwrap();
+    let notes = user.store.take_notes().unwrap();
+    assert_eq!(notes, vec!["Sent fresh news.", "Archiving failed."]);
+}
+
+#[test]
+fn a_closed_case_asks_for_no_answer() {
+    let mut m = mail(
+        "c1",
+        "kundservice@example.se",
+        "Avslutat ärende: 921862 - Byte av garage",
+        BulkHint::Focused,
+        false,
+        1,
+    );
+    m.preview =
+        "Ditt ärende är nu avslutat! Det går inte längre att svara i detta ärende. Har du frågor?"
+            .into();
+    assert!(crate::classify::cannot_be_answered(&m));
+    let known = crate::classify::Known {
+        own: vec![ME.into()],
+        threads_with_sent: ["t-c1".to_string()].into(),
+        written_to: ["kundservice@example.se".to_string()].into(),
+    };
+    let c = crate::classify::judge_without_ai(&m, &crate::prefs::Prefs::default(), &known);
+    assert!(
+        !c.reasons
+            .iter()
+            .any(|r| crate::classify::ASKS.contains(&r.as_str())),
+        "{:?}",
+        c.reasons
+    );
+}
+
+#[tokio::test]
+async fn mail_the_user_answered_waits_no_more() {
+    let (user, _) = setup().await;
+    call(&user, "mail_inbox", json!({})).await.unwrap();
+    sorted(&user).await;
+    let waits = |user: &User| {
+        user.store
+            .get(ME, "a1")
+            .unwrap()
+            .unwrap()
+            .class
+            .reasons
+            .iter()
+            .any(|r| crate::classify::ASKS.contains(&r.as_str()))
+    };
+    assert!(waits(&user));
+    // The user writes to Anna afterwards, in a new conversation.
+    let mut reply = mail("s2", ME, "Underskrivet", BulkHint::Focused, false, 0);
+    reply.folder = Folder::Sent;
+    reply.to = vec![from("anna@example.se")];
+    user.store.upsert_items(&[reply]).unwrap();
+    crate::classify::settle_answered(&user);
+    assert!(!waits(&user));
+}
+
+#[tokio::test]
+async fn parcels_come_with_carrier_number_and_time() {
+    let (user, fake) = setup().await;
+    let mut shop = mail(
+        "d1",
+        "order@robots.example.com",
+        "Ditt paket har redan skickats.",
+        BulkHint::Focused,
+        false,
+        30,
+    );
+    shop.preview = "Tack för din beställning".into();
+    let mut carrier = mail(
+        "d2",
+        "tracking@fedex.com",
+        "Din försändelse är på väg 385203566856",
+        BulkHint::Focused,
+        false,
+        2,
+    );
+    carrier.preview = "Beräknad leverans".into();
+    fake.mail.lock().unwrap().extend([shop, carrier]);
+    fake.bodies.lock().unwrap().extend([
+        (
+            "d1".to_string(),
+            "Skickas med FedEx. Spårningsnummer: 385203566856".to_string(),
+        ),
+        (
+            "d2".to_string(),
+            "Beräknad leverans: 3 december 09:50-13:50\nhttps://www.fedex.com/fedextrack/?trknbr=385203566856".to_string(),
+        ),
+    ]);
+    call(&user, "mail_inbox", json!({})).await.unwrap();
+    sorted(&user).await;
+    let out = call(&user, "mail_find", json!({ "kind": "delivery" }))
+        .await
+        .unwrap();
+    assert!(out.text.contains("Not here yet (1)"), "{}", out.text);
+    assert!(out.text.contains("FedEx 385203566856"), "{}", out.text);
+    assert!(out.text.contains("09:50-13:50"), "{}", out.text);
+    assert!(out.text.contains("fedextrack"), "{}", out.text);
 }

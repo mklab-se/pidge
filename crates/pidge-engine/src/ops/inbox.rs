@@ -472,6 +472,14 @@ async fn deal(user: &Arc<User>, session: &mut Session) -> OpResult<Output> {
             "count": targets.len(),
             "suggest": suggest,
             "messages": members.iter().map(|h| h.top.handle.clone()).collect::<Vec<_>>(),
+            // For a card: one line per conversation.
+            "items": members.iter().take(40).map(|h| json!({
+                "id": h.top.handle,
+                "from": render::name_of(&h.top.item.from),
+                "subject": h.top.item.subject,
+                "when": render::local(h.top.item.received_at, tz),
+                "suggest": (!p.is_one_decision()).then(|| suggestion_for(&h.top)),
+            })).collect::<Vec<_>>(),
         }));
     }
     session.remaining.retain(|t| !shown.contains(t));

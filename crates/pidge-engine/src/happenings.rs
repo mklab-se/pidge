@@ -137,11 +137,8 @@ pub async fn check(user: &Arc<User>) {
             break;
         }
         looked += 1;
-        let Ok(p) = user.provider(&s.item.account) else {
-            continue;
-        };
-        let msg = match p.get_message(&s.item.id).await {
-            Ok(m) => m,
+        let msg = match user.message(&s.item.account, &s.item.id).await {
+            Ok(r) => r.msg,
             Err(_) => {
                 // Another try next round, but not for ever.
                 let tries: u32 = user

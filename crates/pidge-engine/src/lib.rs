@@ -8,6 +8,8 @@
 //! everywhere because they live here.
 
 pub mod activity;
+#[cfg(feature = "mcp")]
+pub mod cards;
 pub mod classify;
 pub mod ctx;
 pub mod dates;

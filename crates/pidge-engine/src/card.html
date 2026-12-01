@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pidge</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea;
+    --soft: #f5f5f7; --accent: #0a66d8; --accent-fg: #ffffff; --done: #2e7d32;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #1c1c1e; --fg: #f2f2f7; --muted: #a1a1a6; --line: #3a3a3c;
+      --soft: #2c2c2e; --accent: #4c9bff; --accent-fg: #0b0b0c; --done: #7bc67e;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #1c1c1e; --fg: #f2f2f7; --muted: #a1a1a6; --line: #3a3a3c;
+    --soft: #2c2c2e; --accent: #4c9bff; --accent-fg: #0b0b0c; --done: #7bc67e;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 12px 14px; background: var(--bg); color: var(--fg);
+    font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  .group { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 0 0 10px; }
+  .group.done { opacity: .55; }
+  .head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+  .title { font-weight: 600; }
+  .count { color: var(--muted); font-weight: 400; }
+  ul { list-style: none; margin: 6px 0 0; padding: 0; }
+  li { display: flex; gap: 8px; padding: 3px 0; border-top: 1px solid var(--soft); min-width: 0; }
+  li:first-child { border-top: 0; }
+  .who { flex: 0 0 auto; max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .what { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+  .when { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
+  .buttons { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  button {
+    font: inherit; border: 1px solid var(--line); background: var(--soft); color: var(--fg);
+    border-radius: 8px; padding: 5px 12px; cursor: pointer;
+  }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+  button:disabled { opacity: .5; cursor: default; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .status { margin-top: 6px; color: var(--done); font-size: 13px; }
+  .status.error { color: #d93025; }
+  .mail dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin: 0 0 8px; }
+  .mail dt { color: var(--muted); }
+  .mail dd { margin: 0; overflow-wrap: anywhere; }
+  .body, .message {
+    white-space: pre-wrap; overflow-wrap: anywhere; background: var(--soft);
+    border-radius: 8px; padding: 8px 10px; max-height: 320px; overflow: auto;
+  }
+  .note { color: var(--muted); }
+  .foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+  @media (prefers-reduced-motion: no-preference) { button { transition: opacity .15s; } }
+</style>
+</head>
+<body>
+<main id="root" aria-live="polite"></main>
+<script>
+(() => {
+  "use strict";
+  const KEY = "se.mklab.pidge/card";
+  const root = document.getElementById("root");
+  const pending = new Map();
+  let nextId = 1;
+  const done = []; // What the user did here, for the model.
+
+  function post(msg) { window.parent.postMessage(msg, "*"); }
+  function request(method, params) {
+    const id = nextId++;
+    post({ jsonrpc: "2.0", id, method, params });
+    return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+  }
+  function notify(method, params) { post({ jsonrpc: "2.0", method, params }); }
+
+  // Elements are built with textContent only: mail content is never markup.
+  function el(tag, attrs, ...children) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (k === "class") e.className = v;
+      else if (k === "onclick") e.addEventListener("click", v);
+      else e.setAttribute(k, v);
+    }
+    for (const c of children) {
+      if (c == null) continue;
+      e.append(typeof c === "string" ? document.createTextNode(c) : c);
+    }
+    return e;
+  }
+  function str(v) { return v == null ? "" : String(v); }
+
+  function cardOf(result) {
+    const meta = result && result._meta;
+    return meta && typeof meta === "object" ? meta[KEY] : null;
+  }
+  function textOf(result) {
+    const c = (result && result.content) || [];
+    return c.filter(b => b && b.type === "text").map(b => str(b.text)).join("\n");
+  }
+
+  async function call(name, args) {
+    const result = await request("tools/call", { name, arguments: args });
+    if (result && result.isError) throw new Error(textOf(result) || "pidge could not do it");
+    return result;
+  }
+
+  function tell(line) {
+    done.push(line);
+    request("ui/update-model-context", {
+      content: [{ type: "text", text: "In the pidge card the user just: " + done.join("; ") + "." }],
+    }).catch(() => {});
+  }
+
+  const VERBS = { archive: "Archive", delete: "Delete", read: "Mark read", file: "File", keep: "Keep" };
+  const PAST = { archive: "archived", delete: "deleted", read: "marked read", file: "filed", keep: "kept" };
+
+  function group(g) {
+    const box = el("section", { class: "group", "aria-label": str(g.title) });
+    box.append(el("div", { class: "head" },
+      el("span", { class: "title" }, str(g.title), " ", el("span", { class: "count" }, "(" + str(g.count) + ")"))));
+    const list = el("ul");
+    for (const it of g.items || []) {
+      list.append(el("li", {},
+        el("span", { class: "who" }, str(it.from)),
+        el("span", { class: "what" }, str(it.subject)),
+        el("span", { class: "when" }, str(it.when))));
+    }
+    box.append(list);
+    if (g.suggest) {
+      const status = el("div", { class: "status", role: "status" });
+      const row = el("div", { class: "buttons" });
+      const actions = [g.suggest, ...["archive", "delete", "read"].filter(a => a !== g.suggest)];
+      for (const a of actions) {
+        if (!VERBS[a]) continue;
+        const b = el("button", { class: a === g.suggest ? "primary" : "", type: "button" }, VERBS[a]);
+        b.addEventListener("click", async () => {
+          row.querySelectorAll("button").forEach(x => x.disabled = true);
+          if (a === "keep") {
+            box.classList.add("done");
+            status.textContent = "Kept in the inbox.";
+            tell("kept " + g.title + " in the inbox");
+            return;
+          }
+          try {
+            const r = await call("mail_act", { action: a, ids: [g.id], intent: "pressed in the pidge card" });
+            box.classList.add("done");
+            status.textContent = (textOf(r).split("\n")[0]) || ("Done: " + PAST[a] + ".");
+            tell(PAST[a] + " " + g.count + " in " + g.title + " (" + g.id + ")");
+          } catch (e) {
+            status.classList.add("error");
+            status.textContent = e.message;
+            row.querySelectorAll("button").forEach(x => x.disabled = false);
+          }
+        });
+        row.append(b);
+      }
+      box.append(row, status);
+    }
+    return box;
+  }
+
+  function deck(d) {
+    const out = el("div");
+    for (const g of (d && d.groups) || []) out.append(group(g));
+    const left = (d && d.left) || 0;
+    const foot = el("div", { class: "foot" }, left ? left + " more in the inbox" : "That was the inbox.");
+    if (left) {
+      const more = el("button", { type: "button" }, "Next");
+      more.addEventListener("click", async () => {
+        more.disabled = true;
+        try {
+          const r = await call("mail_act", { next: true, intent: "pressed in the pidge card" });
+          const c = cardOf(r);
+          tell("went on to the next part of the inbox");
+          show(c, r);
+        } catch (e) { more.disabled = false; foot.append(el("span", { class: "status error" }, e.message)); }
+      });
+      foot.append(more);
+    }
+    out.append(foot);
+    return out;
+  }
+
+  function draft(d) {
+    const box = el("section", { class: "group mail", "aria-label": "Draft" });
+    const dl = el("dl");
+    const people = l => (l || []).map(p => p && (p.name ? p.name + " <" + p.address + ">" : p.address)).join(", ");
+    const rows = [["From", d.account], ["To", people(d.to)], ["Cc", people(d.cc)], ["Subject", d.subject]];
+    for (const [k, v] of rows) if (str(v)) dl.append(el("dt", {}, k), el("dd", {}, str(v)));
+    box.append(dl, el("div", { class: "body" }, str(d.body)));
+    return box;
+  }
+
+  function press(p, into) {
+    const status = el("div", { class: "status", role: "status" });
+    const row = el("div", { class: "buttons" });
+    const answer = async yes => {
+      row.querySelectorAll("button").forEach(x => x.disabled = true);
+      try {
+        const r = await call("pidge_card", { token: p.token, answer: yes ? "yes" : "no" });
+        status.textContent = textOf(r).split("\n")[0];
+        tell((yes ? "pressed “" + p.yes + "”" : "said no") + " (" + str(p.about) + ")");
+      } catch (e) {
+        status.classList.add("error");
+        status.textContent = e.message;
+      }
+    };
+    const yes = el("button", { class: "primary", type: "button" }, str(p.yes));
+    yes.addEventListener("click", () => answer(true));
+    row.append(yes);
+    if (p.no) {
+      const no = el("button", { type: "button" }, str(p.no));
+      no.addEventListener("click", () => answer(false));
+      row.append(no);
+    }
+    into.append(row, status);
+  }
+
+  function show(card, result) {
+    root.replaceChildren();
+    if (!card) {
+      const t = textOf(result).split("\n")[0];
+      if (t) root.append(el("p", { class: "note" }, t));
+      return;
+    }
+    let box = el("div");
+    if (card.kind === "deck") box = deck(card.data);
+    else if (card.kind === "draft") box = draft(card.data);
+    else if (card.kind === "ask" && card.press) box = el("div", { class: "message" }, str(card.press.message));
+    else box = el("p", { class: "note" }, textOf(result).split("\n")[0]);
+    root.append(box);
+    if (card.press) press(card.press, root);
+  }
+
+  window.addEventListener("message", event => {
+    if (event.source !== window.parent) return;
+    const m = event.data;
+    if (!m || m.jsonrpc !== "2.0") return;
+    if (m.id != null && !m.method && pending.has(m.id)) {
+      const p = pending.get(m.id);
+      pending.delete(m.id);
+      if (m.error) p.reject(new Error(str(m.error.message) || "error"));
+      else p.resolve(m.result);
+      return;
+    }
+    if (m.method === "ui/notifications/tool-result") {
+      show(cardOf(m.params), m.params);
+    } else if (m.method === "ui/notifications/host-context-changed" && m.params && m.params.theme) {
+      document.documentElement.dataset.theme = m.params.theme;
+    } else if (m.method === "ui/resource-teardown" && m.id != null) {
+      post({ jsonrpc: "2.0", id: m.id, result: {} });
+    }
+  });
+
+  // The content's own size (the frame's would never let it shrink).
+  new ResizeObserver(() => {
+    const box = document.body.getBoundingClientRect();
+    notify("ui/notifications/size-changed", {
+      width: Math.ceil(box.width),
+      height: Math.ceil(box.height),
+    });
+  }).observe(document.body);
+
+  request("ui/initialize", {
+    protocolVersion: "2026-01-26",
+    appInfo: { name: "pidge", version: "__VERSION__" },
+    appCapabilities: { availableDisplayModes: ["inline"] },
+  }).then(r => {
+    const theme = r && r.hostContext && r.hostContext.theme;
+    if (theme) document.documentElement.dataset.theme = theme;
+    notify("ui/notifications/initialized", {});
+  }).catch(() => notify("ui/notifications/initialized", {}));
+})();
+</script>
+</body>
+</html>

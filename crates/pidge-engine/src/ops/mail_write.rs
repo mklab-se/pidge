@@ -400,7 +400,10 @@ pub async fn queue_send(user: &Arc<User>, handle: &str, how: SendHow) -> OpResul
     if existing.is_none() {
         user.store.record_sends(1)?;
     }
-    if needs_approval && !approved {
+    // The user's own yes to this draft (a button they pressed, or a form):
+    // no second question, but the usual hold to take it back.
+    let said = asking() == Asking::Said;
+    if needs_approval && !approved && !said {
         entry.status = "approval".into();
         user.store.put_outbox(&entry)?;
         user.store.put_doc(

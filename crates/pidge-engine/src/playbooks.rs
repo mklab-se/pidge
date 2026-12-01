@@ -26,7 +26,9 @@ When an answer says `next:`, do that. Plans (p5) are for the user: say what the 
 sentence and apply it when they agree. \
 Sending: show the user the draft, and after they say send, call mail_send; sensitive mail waits for \
 a second yes (read the reason). Where your program can show a question, pidge asks the user itself \
-before sensitive mail or e-mailing others about a meeting: take their answer as it is. Nothing is deleted permanently.";
+before sensitive mail or e-mailing others about a meeting: take their answer as it is. Where your \
+program draws pidge's cards, the user can also press the buttons in them (archive a group, send a \
+draft, approve): what they pressed is done, do not do it again. Nothing is deleted permanently.";
 
 /// Recipes, keyed by what the user says.
 pub const RECIPES: &[(&str, &str)] = &[

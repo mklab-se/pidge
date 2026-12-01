@@ -67,7 +67,8 @@ pub fn job_line(
 }
 
 /// The line for a question put to the user themself, and their answer.
-pub fn ask_line(client: Option<&Client>, tool: &str, answer: &str) -> String {
+/// `via` is how they answered: a `form`, or a button in a `card`.
+pub fn ask_line(client: Option<&Client>, tool: &str, answer: &str, via: &str) -> String {
     json!({
         "t": now(),
         "v": VERSION,
@@ -75,8 +76,14 @@ pub fn ask_line(client: Option<&Client>, tool: &str, answer: &str) -> String {
         "client": client,
         "tool": tool,
         "answer": answer,
+        "via": via,
     })
     .to_string()
+}
+
+/// The line for a client reading a skill.
+pub fn read_line(client: Option<&Client>, uri: &str) -> String {
+    json!({ "t": now(), "v": VERSION, "kind": "read", "client": client, "uri": uri }).to_string()
 }
 
 /// The line for questions put to the user's AI.

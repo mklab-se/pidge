@@ -100,7 +100,7 @@ pub fn act() -> OpDef {
             description: "E-mail: change mail, at once and without asking again when the user has said what \
 they want. Put everything they decided in ONE call: ids takes many messages and whole groups (g4) \
 from mail_inbox, actions=[{action,ids},...] does different things, next=true also brings the next \
-deck. Or describe the mail: \"delete all ads\" is action=delete kind=promotion. The answer comes at \
+deck (alone: the next deck, leaving this one). Or describe the mail: \"delete all ads\" is action=delete kind=promotion. The answer comes at \
 once with an id (q7): say done in a word and move on, do not check. The user regrets it: undo. \
 always=sender or kind makes it a rule, only when they say always. categorize teaches pidge what \
 such mail is. A plan (p3) comes back only when a description matches very many messages: say what \
@@ -165,6 +165,16 @@ pub struct Done {
 }
 
 async fn run_act(user: Arc<User>, input: ActInput) -> OpResult<Output> {
+    // Only the next deck: everything in this one stays as it is.
+    if input.next.unwrap_or(false)
+        && input.action.is_none()
+        && input.ids.is_none()
+        && input.actions.is_none()
+        && input.plan.is_none()
+    {
+        let deck = crate::ops::inbox::next_deck(&user).await?;
+        return Ok(Output::new(deck.text, json!({ "deck": deck.data })));
+    }
     let mut out = if let Some(p) = &input.plan {
         apply_plan(&user, &input, p.trim()).await?
     } else if let Some(actions) = &input.actions {
