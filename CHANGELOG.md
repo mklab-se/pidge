@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.2.1] - 2026-12-01
+
+### Added
+
+- **Microsoft 365 Copilot can sign in:** its redirect hosts (`teams.microsoft.com` for declarative
+  agents, `global.consent.azure-apim.net` for Copilot Studio) are allowed by default. `docs/mcp.md`
+  says how to connect.
+
 ## [3.2.0] - 2026-12-01
 
 What the activity log of the first week of 3.x showed, and cards and tasks from MCP 2026-07-28.

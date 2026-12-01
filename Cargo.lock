@@ -2769,7 +2769,7 @@ dependencies = [
 
 [[package]]
 name = "pidge"
-version = "3.2.0"
+version = "3.2.1"
 dependencies = [
  "ailloy",
  "anyhow",
@@ -2807,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "pidge-client"
-version = "3.2.0"
+version = "3.2.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2830,7 +2830,7 @@ dependencies = [
 
 [[package]]
 name = "pidge-core"
-version = "3.2.0"
+version = "3.2.1"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2847,7 +2847,7 @@ dependencies = [
 
 [[package]]
 name = "pidge-engine"
-version = "3.2.0"
+version = "3.2.1"
 dependencies = [
  "ailloy",
  "async-trait",
@@ -2870,7 +2870,7 @@ dependencies = [
 
 [[package]]
 name = "pidge-gmail"
-version = "3.2.0"
+version = "3.2.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2892,7 +2892,7 @@ dependencies = [
 
 [[package]]
 name = "pidge-mcp"
-version = "3.2.0"
+version = "3.2.1"
 dependencies = [
  "ailloy",
  "anyhow",
@@ -2935,7 +2935,7 @@ dependencies = [
 
 [[package]]
 name = "pidge-store"
-version = "3.2.0"
+version = "3.2.1"
 dependencies = [
  "chrono",
  "pidge-core",
