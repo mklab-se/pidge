@@ -95,6 +95,20 @@ Go to `chatgpt.com/plugins`, choose **+**, then **Create MCP App**, and give
 it the same URL as a public endpoint. ChatGPT drives the same OAuth
 discovery and registration flow.
 
+### Microsoft 365 Copilot
+
+Copilot reaches an MCP server through an agent, and needs a Microsoft 365 Copilot license.
+
+- **A declarative agent** (Microsoft 365 Agents Toolkit in VS Code, *Create a declarative agent* from
+  an MCP server): give it `https://<your-server>/mcp` and choose **OAuth (with dynamic
+  registration)**. This is the way that draws pidge's cards. Sideloading it needs custom apps allowed
+  in the tenant.
+- **Copilot Studio**: in an agent, *Tools*, *Add a tool*, *Model Context Protocol*, the same URL,
+  authentication **OAuth 2.0** with type **Dynamic discovery**. Publish it to the *Teams and
+  Microsoft 365 Copilot* channel.
+
+Either way, the first call opens pidge's sign-in. Not tried yet with pidge: tell us what you find.
+
 ### Claude Code
 
 ```bash

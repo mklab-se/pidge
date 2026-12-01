@@ -138,8 +138,16 @@ impl Default for EngineConfig {
 }
 
 /// The hosts OAuth clients may redirect to over https with no
-/// configuration: Claude and ChatGPT. `PIDGE_MCP_REDIRECT_HOSTS` adds more.
-pub const DEFAULT_REDIRECT_HOSTS: &[&str] = &["claude.ai", "claude.com", "chatgpt.com"];
+/// configuration: Claude, ChatGPT and Microsoft 365 Copilot (declarative
+/// agents redirect to Teams, Copilot Studio to its connector consent host).
+/// `PIDGE_MCP_REDIRECT_HOSTS` adds more.
+pub const DEFAULT_REDIRECT_HOSTS: &[&str] = &[
+    "claude.ai",
+    "claude.com",
+    "chatgpt.com",
+    "teams.microsoft.com",
+    "global.consent.azure-apim.net",
+];
 
 /// `PIDGE_MCP_MARKITDOWN`, default `markitdown` (looked up on `PATH`).
 /// Separate from [`Config::from_env`] so `--convert-check` needs no other
@@ -496,6 +504,8 @@ mod tests {
         for ok in [
             "https://claude.ai/api/mcp/auth_callback",
             "https://chatgpt.com/connector_platform_oauth_redirect",
+            "https://teams.microsoft.com/api/platform/v1.0/oAuthRedirect",
+            "https://global.consent.azure-apim.net/redirect/example-connector",
             "https://CLAUDE.AI/cb",
             "http://localhost:6274/oauth/callback",
             "http://127.0.0.1:8123/cb",
