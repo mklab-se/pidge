@@ -19,7 +19,7 @@ edition = "2024"
 authors = ["Kristofer Liljeblad <kristofer@mklab.se>"]
 license = "MIT"
 repository = "https://github.com/mklab-se/pidge"
-rust-version = "1.89"
+rust-version = "1.100"
 
 [workspace.dependencies]
 # CLI
@@ -112,8 +112,7 @@ schemars = "1.2"
 
 # Gmail provider: RFC 5322 drafts out (mail-builder), raw messages in (mail-parser)
 mail-builder = "2.0"
-# Stays on 0.11: mail-parser 1.x requires rustc 1.98 (MSRV here is 1.89)
-mail-parser = "0.11"
+mail-parser = "1"
 
 # Testing
 tempfile = "3.27"

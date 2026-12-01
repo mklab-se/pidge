@@ -401,16 +401,18 @@ async fn reply_all_draft_is_a_threaded_rfc5322_message() {
         .parse(raw.as_bytes())
         .unwrap();
     assert_eq!(msg.subject(), Some("Re: Quarterly plan"));
-    assert_eq!(msg.in_reply_to().as_text(), Some("orig-1@mail.example.com"));
-    let refs: Vec<String> = match msg.references() {
-        mail_parser::HeaderValue::TextList(l) => l.iter().map(|s| s.to_string()).collect(),
-        mail_parser::HeaderValue::Text(t) => vec![t.to_string()],
-        _ => vec![],
-    };
+    assert_eq!(
+        msg.in_reply_to().and_then(|l| l.first()),
+        Some("orig-1@mail.example.com")
+    );
+    let refs: Vec<String> = msg
+        .references()
+        .map(|l| l.iter().map(str::to_string).collect())
+        .unwrap_or_default();
     assert_eq!(refs, ["root@mail.example.com", "orig-1@mail.example.com"]);
-    let addrs = |a: Option<&mail_parser::Address<'_>>| -> Vec<String> {
+    let addrs = |a: Option<mail_parser::AddressList<'_>>| -> Vec<String> {
         a.map(|a| {
-            a.iter()
+            a.mailboxes()
                 .filter_map(|x| x.address().map(str::to_string))
                 .collect()
         })

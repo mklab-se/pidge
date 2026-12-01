@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address;
 use mail_builder::headers::message_id::MessageId;
-use mail_parser::{HeaderValue, MessageParser, MimeHeaders, PartType};
+use mail_parser::{MessageParser, PartKind, TextList};
 use pidge_core::provider::{DraftKind, DraftSpec, ProviderError, ProviderResult};
 use pidge_core::{BodyContentType, FlagStatus, FullMessage, MessageFrom};
 
@@ -32,17 +32,16 @@ fn parse(raw: &[u8]) -> ProviderResult<mail_parser::Message<'_>> {
         .ok_or_else(|| ProviderError::Other("Gmail returned a message pidge cannot parse".into()))
 }
 
-fn addrs(a: Option<&mail_parser::Address<'_>>) -> Vec<MessageFrom> {
-    a.map(addresses_of).unwrap_or_default()
+fn addrs(a: Option<mail_parser::AddressList<'_>>) -> Vec<MessageFrom> {
+    a.as_ref().map(addresses_of).unwrap_or_default()
 }
 
 /// The message's body: its HTML part when it has one, else its text.
 fn body_of(msg: &mail_parser::Message<'_>) -> (BodyContentType, String) {
     let has_html = msg
-        .html_body
-        .first()
-        .and_then(|&i| msg.parts.get(i as usize))
-        .is_some_and(|p| matches!(p.body, PartType::Html(_)));
+        .html_body()
+        .next()
+        .is_some_and(|p| matches!(p.kind(), PartKind::Html));
     if has_html && let Some(html) = msg.body_html(0) {
         return (BodyContentType::Html, html.into_owned());
     }
@@ -67,10 +66,7 @@ pub(crate) fn full_message(account: &str, m: &GmailMessage) -> ProviderResult<Fu
         .and_then(|d| DateTime::<Utc>::from_timestamp(d.to_timestamp(), 0))
         .unwrap_or(received_at);
     let (body_content_type, body_content) = body_of(&msg);
-    let is_invite = msg
-        .parts
-        .iter()
-        .any(|p| p.is_content_type("text", "calendar"));
+    let is_invite = msg.parts().any(|p| p.is_content_type("text", "calendar"));
     Ok(FullMessage {
         account: account.to_string(),
         id: m.id.clone(),
@@ -88,7 +84,7 @@ pub(crate) fn full_message(account: &str, m: &GmailMessage) -> ProviderResult<Fu
         is_read: !m.has_label("UNREAD"),
         body_content_type,
         body_content,
-        has_attachments: msg.attachment_count() > 0,
+        has_attachments: msg.has_attachments(),
         flag_status: if m.has_label("STARRED") {
             FlagStatus::Flagged
         } else {
@@ -116,12 +112,9 @@ pub(crate) struct Original {
     pub text: String,
 }
 
-fn id_list(v: &HeaderValue<'_>) -> Vec<String> {
-    match v {
-        HeaderValue::Text(t) => vec![t.to_string()],
-        HeaderValue::TextList(l) => l.iter().map(|t| t.to_string()).collect(),
-        _ => Vec::new(),
-    }
+fn id_list(v: Option<TextList<'_>>) -> Vec<String> {
+    v.map(|l| l.iter().map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 pub(crate) fn original(m: &GmailMessage) -> ProviderResult<Original> {
@@ -160,7 +153,7 @@ pub(crate) fn parse_draft(raw_b64: &str) -> ProviderResult<ParsedDraft> {
         bcc: addrs(msg.bcc()),
         subject: msg.subject().unwrap_or("").trim().to_string(),
         body_text: text_of(&msg),
-        has_attachments: msg.attachment_count() > 0,
+        has_attachments: msg.has_attachments(),
     })
 }
 

@@ -108,7 +108,7 @@ Use the `/release` skill (see `.claude/skills/release/SKILL.md`):
 
 ## Code Style
 
-- Edition 2024, MSRV 1.89 (floor set by rusqlite 0.43; Ailloy 3 and keyring 4 need 1.88)
+- Edition 2024, `rust-version` = the latest stable Rust (1.100 now), raised in every maintenance round: pidge is built with the newest toolchain, and whoever builds it from source updates Rust first
 - `cargo clippy` with `-D warnings` (zero warnings policy)
 - `cargo fmt` enforced in CI
 - Building from source on Windows needs NASM and CMake on `PATH`: `aws-lc-rs` (reqwest's TLS crypto
@@ -125,8 +125,9 @@ Use the `/release` skill (see `.claude/skills/release/SKILL.md`):
 
 ## Dependency Policy
 
-We keep this tool's dependencies at their latest compatible versions, not just the versions that
-happen to still compile. Staying current is the default, not something we get to eventually;
+We keep this tool's dependencies and toolchain at their latest versions, not just the versions that
+happen to still compile. A dependency that needs a newer Rust is a reason to raise `rust-version`,
+never to hold the dependency back: there is no promise to support older toolchains. Staying current is the default, not something we get to eventually;
 letting dependencies drift is how technical debt accumulates unnoticed until a security advisory or
 a forced breaking upgrade makes it urgent. When a newer major is available and there's no concrete,
 documented reason not to take it (see any `# Stays on ...` comments in `Cargo.toml` for the current

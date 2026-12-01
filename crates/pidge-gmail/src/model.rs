@@ -211,12 +211,12 @@ pub(crate) fn parse_addresses(value: &str) -> Vec<MessageFrom> {
     let Some(msg) = mail_parser::MessageParser::default().parse(raw.as_bytes()) else {
         return Vec::new();
     };
-    msg.to().map(addresses_of).unwrap_or_default()
+    msg.to().as_ref().map(addresses_of).unwrap_or_default()
 }
 
-/// mail-parser's address (list or groups) as pidge's.
-pub(crate) fn addresses_of(a: &mail_parser::Address<'_>) -> Vec<MessageFrom> {
-    a.iter()
+/// mail-parser's address list (groups flattened) as pidge's.
+pub(crate) fn addresses_of(a: &mail_parser::AddressList<'_>) -> Vec<MessageFrom> {
+    a.mailboxes()
         .filter_map(|addr| {
             let address = addr.address()?.trim().to_string();
             if address.is_empty() {
