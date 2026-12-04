@@ -12,8 +12,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use pidge_core::provider::{
     BulkHint, BusyBlock, Draft, DraftKind, DraftSpec, EventPatch, EventSpec, EventWhen, Folder,
-    FolderInfo, MailChange, MailItem, MailSync, PersonHint, Provider, ProviderError, ProviderKind,
-    ProviderResult, Rsvp, SearchQuery, UnsubscribeHeaders,
+    FolderInfo, MailChange, MailItem, MailSync, NewFile, PersonHint, Provider, ProviderError,
+    ProviderKind, ProviderResult, Rsvp, SearchQuery, UnsubscribeHeaders,
 };
 use pidge_core::{Attachment, Event, FullMessage, MessageFrom};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,11 @@ use super::batch::{BatchRequest, BatchResponse};
 use super::events::{NewEvent, Reminder, RsvpKind};
 use super::mail::Outgoing;
 use crate::error::ClientError;
+
+/// Files up to this size go to Graph in one request (its limit is 3 MB).
+const SMALL_ATTACHMENT: usize = 3 * 1024 * 1024 - 64 * 1024;
+/// Upload session chunk: a multiple of 320 KiB, as Graph asks.
+const UPLOAD_CHUNK: usize = 320 * 1024 * 10;
 
 /// Properties the index needs, nothing more (no bodies).
 const ITEM_SELECT: &str = "id,internetMessageId,conversationId,parentFolderId,from,toRecipients,ccRecipients,\
@@ -328,6 +333,89 @@ impl GraphProvider {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         })
+    }
+
+    /// Put `files` on draft `id`, skipping names it already carries. Small
+    /// files go in one request; larger ones through an upload session.
+    async fn attach_files(&self, id: &str, files: &[NewFile]) -> ProviderResult<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        check_graph_id(id)?;
+        let have: HashSet<String> = self
+            .client
+            .list_attachments(&self.address, id)
+            .await
+            .map_err(|e| self.err(e))?
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        let token = self.token().await?;
+        for f in files.iter().filter(|f| !have.contains(&f.name)) {
+            let content_type = if f.content_type.trim().is_empty() {
+                "application/octet-stream"
+            } else {
+                f.content_type.as_str()
+            };
+            if f.bytes.len() <= SMALL_ATTACHMENT {
+                use base64::Engine;
+                let body = json!({
+                    "@odata.type": "#microsoft.graph.fileAttachment",
+                    "name": f.name,
+                    "contentType": content_type,
+                    "contentBytes": base64::engine::general_purpose::STANDARD.encode(&f.bytes),
+                });
+                let req = self
+                    .client
+                    .http
+                    .post(self.url(&format!("/me/messages/{id}/attachments")))
+                    .bearer_auth(&token)
+                    .json(&body);
+                self.json_response(super::send_with_retry(req).await)
+                    .await?;
+                continue;
+            }
+            let req = self
+                .client
+                .http
+                .post(self.url(&format!(
+                    "/me/messages/{id}/attachments/createUploadSession"
+                )))
+                .bearer_auth(&token)
+                .json(&json!({ "AttachmentItem": {
+                    "attachmentType": "file",
+                    "name": f.name,
+                    "size": f.bytes.len(),
+                    "contentType": content_type,
+                }}));
+            let session = self
+                .json_response(super::send_with_retry(req).await)
+                .await?;
+            let upload = str_of(&session, "uploadUrl")
+                .ok_or_else(|| ProviderError::Other("no upload session for the file".into()))?;
+            if !upload.starts_with("https://") && !upload.starts_with(&self.client.base_url) {
+                return Err(ProviderError::Other("unexpected upload address".into()));
+            }
+            // The upload address carries its own authorization: no bearer.
+            let total = f.bytes.len();
+            let mut start = 0;
+            while start < total {
+                let end = (start + UPLOAD_CHUNK).min(total);
+                let req = self
+                    .client
+                    .http
+                    .put(&upload)
+                    .header(
+                        "Content-Range",
+                        format!("bytes {start}-{}/{total}", end - 1),
+                    )
+                    .body(f.bytes[start..end].to_vec());
+                self.json_response(super::send_with_retry(req).await)
+                    .await?;
+                start = end;
+            }
+        }
+        Ok(())
     }
 
     async fn add_recipients(&self, id: &str, spec: &DraftSpec) -> ProviderResult<()> {
@@ -996,6 +1084,7 @@ impl Provider for GraphProvider {
                 id
             }
         };
+        self.attach_files(&id, &spec.files).await?;
         self.draft_from_graph(&id).await
     }
 
@@ -1019,6 +1108,7 @@ impl Provider for GraphProvider {
                     )
                     .await
                     .map_err(|e| self.err(e))?;
+                self.attach_files(id, &spec.files).await?;
                 self.draft_from_graph(id).await
             }
             // A reply's body sits above the quoted original; rebuilding it
@@ -1556,5 +1646,70 @@ mod tests {
         assert!(results[0].is_ok());
         assert!(matches!(results[1], Err(ProviderError::NotFound(_))));
         assert!(matches!(results[2], Err(ProviderError::Invalid(_))));
+    }
+    #[tokio::test]
+    async fn files_go_on_a_draft_once_and_large_ones_through_an_upload_session() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/me/messages/D1/attachments"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "value": [
+                { "id": "A0", "name": "old.pdf", "contentType": "application/pdf", "size": 10, "isInline": false }
+            ]})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/me/messages/D1/attachments"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "id": "A1" })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/me/messages/D1/attachments/createUploadSession"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "uploadUrl": format!("{}/upload/s1", server.uri())
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/upload/s1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let file = |name: &str, len: usize| NewFile {
+            name: name.into(),
+            content_type: "application/pdf".into(),
+            bytes: vec![7; len],
+        };
+        provider(&server)
+            .attach_files(
+                "D1",
+                &[
+                    file("old.pdf", 10),
+                    file("small.pdf", 1000),
+                    file("big.pdf", 4 * 1024 * 1024),
+                ],
+            )
+            .await
+            .unwrap();
+        let reqs = server.received_requests().await.unwrap();
+        let small = reqs
+            .iter()
+            .find(|r| r.method.as_str() == "POST" && r.url.path() == "/me/messages/D1/attachments")
+            .unwrap();
+        let body: Value = serde_json::from_slice(&small.body).unwrap();
+        assert_eq!(body["name"], "small.pdf");
+        assert_eq!(body["@odata.type"], "#microsoft.graph.fileAttachment");
+        let puts: Vec<_> = reqs.iter().filter(|r| r.method.as_str() == "PUT").collect();
+        assert_eq!(
+            puts[1].headers.get("content-range").unwrap(),
+            &format!(
+                "bytes {UPLOAD_CHUNK}-{}/{}",
+                4 * 1024 * 1024 - 1,
+                4 * 1024 * 1024
+            )
+        );
+        assert!(puts[0].headers.get("authorization").is_none());
     }
 }

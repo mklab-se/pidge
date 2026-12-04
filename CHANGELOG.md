@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **Drafts carry files from other mail.** `mail_draft attach=["m12"]` puts the files of m12 on the
+  draft (`"m12: avtal"` only those whose name has the word), on Microsoft 365, Outlook.com and
+  Gmail, up to 25 MB; large files go to Microsoft through an upload session. A revised draft keeps
+  its files, and the preview lists them. Seen in the log: an agent had read a signed agreement with
+  pidge but could not attach it to the mail the user approved, and asked the user to sign in to
+  their mail in a browser instead.
+- The instructions say that pidge does all of the mail itself: never the mail service in a browser.
+
 ## [3.5.1] - 2026-12-04
 
 ### Fixed

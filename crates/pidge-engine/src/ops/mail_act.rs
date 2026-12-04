@@ -916,6 +916,7 @@ async fn unsubscribe(user: &Arc<User>, targets: &[(String, String)]) -> OpResult
                     bcc: vec![],
                     subject: Some(mailto_subject(subject.as_deref())),
                     body: body.unwrap_or_else(|| "unsubscribe".into()),
+                    files: vec![],
                 };
                 match p.create_draft(&spec).await {
                     Ok(d) => match p.send_draft(&d.id).await {

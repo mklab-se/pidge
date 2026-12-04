@@ -644,7 +644,7 @@ impl GmailProvider {
             bcc: built.bcc,
             subject: built.subject,
             body_text: built.body_text,
-            has_attachments: false,
+            has_attachments: built.has_attachments,
         }
     }
 

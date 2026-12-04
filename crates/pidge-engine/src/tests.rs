@@ -36,6 +36,8 @@ struct Fake {
     bodies: Mutex<Vec<(String, String)>>,
     /// Messages read from the mailbox.
     gets: Mutex<usize>,
+    /// The names of the files each draft was written with, in order.
+    draft_files: Mutex<Vec<Vec<String>>>,
 }
 
 pub(crate) const ME: &str = "me@example.se";
@@ -273,13 +275,32 @@ impl Provider for Fake {
     async fn ensure_category(&self, _n: &str) -> ProviderResult<()> {
         Ok(())
     }
-    async fn list_attachments(&self, _id: &str) -> ProviderResult<Vec<Attachment>> {
-        Ok(vec![])
+    async fn list_attachments(&self, id: &str) -> ProviderResult<Vec<Attachment>> {
+        if id != "a1" {
+            return Ok(vec![]);
+        }
+        let file = |id: &str, name: &str, inline: bool| Attachment {
+            id: id.into(),
+            name: name.into(),
+            content_type: "application/pdf".into(),
+            size_bytes: 2048,
+            is_inline: inline,
+            content_id: None,
+        };
+        Ok(vec![
+            file("f1", "Avtal signerat.pdf", false),
+            file("f2", "Villkor.pdf", false),
+            file("f3", "logo.png", true),
+        ])
     }
-    async fn attachment_bytes(&self, _id: &str, _a: &str) -> ProviderResult<Vec<u8>> {
-        Ok(vec![])
+    async fn attachment_bytes(&self, _id: &str, a: &str) -> ProviderResult<Vec<u8>> {
+        Ok(a.as_bytes().to_vec())
     }
     async fn create_draft(&self, spec: &DraftSpec) -> ProviderResult<Draft> {
+        self.draft_files
+            .lock()
+            .unwrap()
+            .push(spec.files.iter().map(|f| f.name.clone()).collect());
         let mut drafts = self.drafts.lock().unwrap();
         let d = Draft {
             account: ME.into(),
@@ -290,12 +311,16 @@ impl Provider for Fake {
             bcc: spec.bcc.clone(),
             subject: spec.subject.clone().unwrap_or_else(|| "Re: x".into()),
             body_text: spec.body.clone(),
-            has_attachments: false,
+            has_attachments: !spec.files.is_empty(),
         };
         drafts.push(d.clone());
         Ok(d)
     }
     async fn update_draft(&self, id: &str, spec: &DraftSpec) -> ProviderResult<Draft> {
+        self.draft_files
+            .lock()
+            .unwrap()
+            .push(spec.files.iter().map(|f| f.name.clone()).collect());
         let mut d = self.get_draft(id).await?;
         d.body_text = spec.body.clone();
         Ok(d)
@@ -1370,6 +1395,48 @@ async fn mail_on_its_way_can_be_stopped_and_sensitive_mail_waits() {
     .unwrap();
     assert!(ok.text.starts_with("Sent"), "{}", ok.text);
     assert_eq!(fake.sent.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_draft_carries_files_of_other_mail_and_keeps_them() {
+    let (user, fake) = setup().await;
+    call(&user, "mail_find", json!({})).await.unwrap();
+    let h = handle_of(&user, "a1");
+    let d = call(&user, "mail_draft", json!({ "kind": "new", "to": ["support@example.com"], "subject": "Aktivera", "body": "Avtalet bifogas.", "attach": [format!("{h}: avtal")] })).await.unwrap();
+    assert!(
+        d.text.contains("Attached: Avtal signerat.pdf (2 KB)"),
+        "{}",
+        d.text
+    );
+    let draft = d.data["draft"].as_str().unwrap().to_string();
+    // A revision keeps the file and adds what else is asked for; pictures
+    // in the text are left out.
+    let r = call(&user, "mail_draft", json!({ "kind": "new", "draft": draft, "to": ["support@example.com"], "subject": "Aktivera", "body": "Avtal och villkor bifogas.", "attach": [h] })).await.unwrap();
+    assert!(
+        r.text.contains("Avtal signerat.pdf") && r.text.contains("Villkor.pdf"),
+        "{}",
+        r.text
+    );
+    assert!(!r.text.contains("logo.png"), "{}", r.text);
+    assert_eq!(
+        *fake.draft_files.lock().unwrap(),
+        vec![
+            vec!["Avtal signerat.pdf".to_string()],
+            vec!["Avtal signerat.pdf".to_string(), "Villkor.pdf".to_string()],
+        ]
+    );
+    // A word no file has says which files there are.
+    let e = call(&user, "mail_draft", json!({ "kind": "new", "to": ["support@example.com"], "subject": "x", "body": "x", "attach": [format!("{h}: faktura")] })).await.unwrap_err();
+    assert!(e.message.contains("Villkor.pdf"), "{}", e.message);
+    // Files make the send wait longer.
+    let s = call(&user, "mail_send", json!({ "draft": draft }))
+        .await
+        .unwrap();
+    assert!(
+        s.text.contains("attachments") || s.data["status"] != "sent",
+        "{}",
+        s.text
+    );
 }
 
 #[tokio::test]

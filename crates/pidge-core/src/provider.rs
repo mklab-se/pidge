@@ -231,6 +231,18 @@ pub struct DraftSpec {
     pub subject: Option<String>,
     /// Plain text; blank lines separate paragraphs.
     pub body: String,
+    /// Files the draft carries: on a new draft all of them, on a revised
+    /// one every file it should keep (a provider adds the ones it lacks).
+    #[serde(default, skip)]
+    pub files: Vec<NewFile>,
+}
+
+/// A file to attach to a draft.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewFile {
+    pub name: String,
+    pub content_type: String,
+    pub bytes: Vec<u8>,
 }
 
 /// A draft as the provider stored it.

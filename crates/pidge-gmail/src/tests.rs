@@ -382,6 +382,7 @@ async fn reply_all_draft_is_a_threaded_rfc5322_message() {
             bcc: vec![],
             subject: None,
             body: "Looks good.".into(),
+            files: vec![],
         })
         .await
         .unwrap();

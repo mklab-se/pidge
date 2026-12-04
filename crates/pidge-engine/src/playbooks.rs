@@ -7,7 +7,8 @@ use crate::registry::OpDef;
 /// The rules every harness gets.
 pub const RULES: &str = "pidge is the user's e-mail and calendar (Microsoft and Gmail mailboxes, merged). \
 For anything about their mail, inbox, messages, parcels, drafts, attachments, senders, calendar, \
-meetings, invitations or availability use pidge, not another mail or calendar tool. \
+meetings, invitations or availability use pidge, not another mail or calendar tool and not the \
+mail service in a browser: pidge reads, writes, sends and attaches files itself. \
 On every call, intent says what the user asked in a few words; pidge logs requests and their calls \
 to make itself faster and easier to use. \
 Every call costs the user a wait, so make few: one overview says where things stand, one \
@@ -99,6 +100,10 @@ pub const RECIPES: &[(&str, &str)] = &[
     (
         "When am I free? / When can Anna and I meet?",
         "calendar_availability (with=[Anna], range=next_week, duration_minutes=60).",
+    ),
+    (
+        "Send the agreement to X / Attach the file from that mail",
+        "mail_draft kind=new to=X body=... attach=[\"m12\"] (\"m12: name\" for only files whose name has the word); the files of other mail go along, no browser needed.",
     ),
     (
         "Reply to X saying Y",

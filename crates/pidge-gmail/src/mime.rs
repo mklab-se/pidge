@@ -168,6 +168,7 @@ pub(crate) struct BuiltDraft {
     pub bcc: Vec<MessageFrom>,
     pub subject: String,
     pub body_text: String,
+    pub has_attachments: bool,
 }
 
 fn has_prefix(subject: &str, prefixes: &[&str]) -> bool {
@@ -346,6 +347,14 @@ pub(crate) fn build_draft(
             .in_reply_to(MessageId::new(mid.clone()))
             .references(MessageId::new_list(refs.into_iter()));
     }
+    for f in &spec.files {
+        let ct = if f.content_type.trim().is_empty() {
+            "application/octet-stream".to_string()
+        } else {
+            f.content_type.clone()
+        };
+        b = b.attachment(ct, f.name.clone(), f.bytes.clone());
+    }
     let raw = b
         .write_to_string()
         .map_err(|e| ProviderError::Other(format!("could not build the draft: {e}")))?;
@@ -357,6 +366,7 @@ pub(crate) fn build_draft(
         bcc,
         subject,
         body_text,
+        has_attachments: !spec.files.is_empty(),
     })
 }
 
@@ -397,6 +407,7 @@ mod tests {
             bcc: vec![],
             subject: None,
             body: "Sure.".into(),
+            files: vec![],
         }
     }
 
@@ -481,5 +492,27 @@ mod tests {
             ),
             Err(ProviderError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn a_new_draft_carries_its_files() {
+        let mut s = spec(DraftKind::New);
+        s.subject = Some("Avtal".into());
+        s.files = vec![pidge_core::provider::NewFile {
+            name: "Avtal signerat.pdf".into(),
+            content_type: "application/pdf".into(),
+            bytes: b"%PDF-1.7 test".to_vec(),
+        }];
+        let d = build_draft("me@example.com", &s, None).unwrap();
+        assert!(d.has_attachments);
+        let msg = mail_parser::MessageParser::default()
+            .parse(d.raw.as_bytes())
+            .unwrap();
+        let a = msg.attachments().next().unwrap();
+        assert_eq!(a.attachment_name(), Some("Avtal signerat.pdf"));
+        assert_eq!(&*a.decoded(), b"%PDF-1.7 test");
+        let parsed = parse_draft(&encode_b64url(d.raw.as_bytes())).unwrap();
+        assert!(parsed.has_attachments);
+        assert_eq!(parsed.body_text.trim(), "Sure.");
     }
 }
