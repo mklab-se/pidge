@@ -1811,9 +1811,9 @@ async fn an_event_is_moved_and_deleted_by_id() {
 }
 
 #[test]
-fn there_are_twelve_tools_and_each_says_what_was_asked() {
+fn there_are_thirteen_tools_and_each_says_what_was_asked() {
     let ops = crate::ops::all();
-    assert_eq!(ops.len(), 12);
+    assert_eq!(ops.len(), 13);
     for op in ops {
         assert!(op.properties().contains_key("intent"), "{}", op.name);
     }
@@ -2849,4 +2849,38 @@ async fn several_events_are_created_in_one_call() {
         .filter(|c| c.starts_with("create"))
         .count();
     assert_eq!(creates, 2);
+}
+
+#[tokio::test]
+async fn the_overview_says_where_things_stand_and_changes_nothing() {
+    let (user, fake) = setup().await;
+    // The user wrote to Bob three days ago; nobody has answered.
+    let mut to_bob = mail("s3", ME, "Offert?", BulkHint::Focused, false, 72);
+    to_bob.folder = Folder::Sent;
+    to_bob.to = vec![from("bob@example.se")];
+    to_bob.thread_id = "t-bob".into();
+    let order = mail(
+        "ord2",
+        "order@robots.example.com",
+        "Tack för din beställning",
+        BulkHint::Focused,
+        false,
+        5,
+    );
+    fake.mail.lock().unwrap().extend([to_bob, order]);
+    call(&user, "mail_find", json!({})).await.unwrap();
+    sorted(&user).await;
+    let out = call(&user, "overview", json!({})).await.unwrap();
+    let t = &out.text;
+    // Anna asks the user something.
+    assert!(t.contains("Waiting for the user (1 mails"), "{t}");
+    assert!(t.contains("Re: Avtal"), "{t}");
+    // Anna has answered the user's own mail; Bob has not.
+    assert!(t.contains("The user waits for an answer (1)"), "{t}");
+    assert!(t.contains("to bob: Offert? (3 days, no answer)"), "{t}");
+    assert!(t.contains("orders not sent yet (1)"), "{t}");
+    assert!(t.contains("Read-only"), "{t}");
+    // Nothing was marked seen: the inbox still has its news.
+    let inbox = call(&user, "mail_inbox", json!({})).await.unwrap();
+    assert!(!inbox.text.contains("Nothing new since"), "{}", inbox.text);
 }

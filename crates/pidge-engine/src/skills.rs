@@ -56,6 +56,10 @@ tells you what they pressed. Do not do it again, and talk about what is left.
 
 ## Good to know
 
+- "What needs me?", a morning brief, "what am I waiting for?", or a look on your own with nobody
+  waiting: one `overview`. It lists what waits for the user, their own mail nobody has answered,
+  what is coming up, parcels and orders, flagged mail, and changes nothing.
+
 - Do what the user has decided without asking again. Their regret costs nothing: `undo` (with
   `instead=archive` to do something else), also for mail that is on its way.
 - "Always do that with parcels / with this sender" is the same action with `always=kind` or

@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **`overview`: where things stand, in one read-only call.** Mail waiting for the user's answer and
+  unanswered invitations; the user's own mail nobody has answered; what is coming up (calendar and
+  times in mail, with clashes); parcels and orders; flagged mail. Made for morning briefs and for
+  agents that look in on their own (Dots in ChatGPT, Claude Duet, scheduled tasks), which built the
+  same picture from 12 to 25 calls. It marks nothing seen.
+- The instructions tell an agent looking in on its own to use reads only and leave the user's "new"
+  alone.
+
 ## [3.4.0] - 2026-12-04
 
 What the activity log of the first days with cards, and with a second user, showed.

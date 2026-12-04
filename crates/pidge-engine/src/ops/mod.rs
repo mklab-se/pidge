@@ -6,6 +6,7 @@ pub mod inbox;
 pub mod mail_act;
 pub mod mail_read;
 pub mod mail_write;
+pub mod overview;
 pub mod settings;
 pub mod undo;
 
@@ -30,6 +31,7 @@ use crate::render;
 pub fn all() -> Vec<OpDef> {
     vec![
         inbox::inbox(),
+        overview::overview(),
         mail_read::find(),
         mail_read::read(),
         mail_act::act(),

@@ -26,7 +26,7 @@ crates/
   pidge-gmail/    # Gmail + Google Calendar behind `Provider`: Google OAuth, labels, history sync, RFC 5322 drafts
   pidge-store/    # Per-user SQLite (rusqlite, bundled): short handles (m12, g4, e3, d4, p5, q7), the mail index with
                   # pidge's classification, events, the queue and its pending overlay, plans/decks (docs), outbox, notes, send log
-  pidge-engine/   # Every operation, once: `ops/` (mail_inbox, mail_find, mail_read, mail_act, mail_draft,
+  pidge-engine/   # Every operation, once: `ops/` (overview, mail_inbox, mail_find, mail_read, mail_act, mail_draft,
                   # mail_send, mail_attachment, calendar_agenda/act/availability, undo, settings),
                   # `registry.rs` (op defs + JSON Schema, run with notes), `ctx.rs` (`User`, the `Host` seam,
                   # background worker, `User::message` = bodies read once and kept, 4 requests per mailbox), `queue.rs` (every change: instructions, retries, undo), `sync.rs`

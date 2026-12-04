@@ -250,7 +250,7 @@ async fn change(
     made(queue::submit(user, label, job).await?)
 }
 
-async fn events_in(
+pub(crate) async fn events_in(
     user: &Arc<User>,
     providers: &[Arc<dyn Provider>],
     from: DateTime<Utc>,

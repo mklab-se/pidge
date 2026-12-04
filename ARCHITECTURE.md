@@ -20,7 +20,7 @@ flowchart TB
     cli["pidge (CLI + stdio MCP)<br/>dynamic.rs, cli.rs, local.rs"]
     mcp["pidge-mcp (hosted MCP)<br/>OAuth server, bearer guard, engine.rs"]
   end
-  engine["pidge-engine<br/>ops/ (12 operations), registry, queue, sync,<br/>classify, outbox, mcp.rs (shared MCP handler), cards, skills"]
+  engine["pidge-engine<br/>ops/ (13 operations), registry, queue, sync,<br/>classify, outbox, mcp.rs (shared MCP handler), cards, skills"]
   store["pidge-store<br/>SQLite index: handles, mail, events,<br/>queue + pending, docs, outbox, notes, bodies"]
   core["pidge-core<br/>types, Provider trait, HTML renderer, paths"]
   msclient["pidge-client<br/>Microsoft Graph provider, Microsoft OAuth,<br/>token backends, MCP connect client"]
