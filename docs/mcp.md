@@ -217,14 +217,14 @@ all appointments today", ...).
 | Tool | What it does |
 |---|---|
 | `mail_inbox` | The state of the inbox: "anything new?", "anything important?" (`importance=high`), "help me go through it" (`scope=unread`, `all`). Numbers and a deck: the mail in groups (`g4`) with a suggestion each, times compared with the calendar, parcels with where they are. `next=true` for the next deck. |
-| `mail_find` | Something in particular, by words, sender, time, folder, kind, category, importance, unread, flagged or attachments. Alternatives in one call (`text="invoice OR faktura"`, `from="npm, GitHub"`). `kind=delivery` answers per parcel (carrier, tracking number, expected time and tracking link, read from the mails), `happening=true` lists mail about something that happens at a time, `everywhere=true` also asks the mail service, `count_only` for "how many". |
+| `mail_find` | Something in particular, by words, sender, time, folder, kind, category, importance, unread, flagged or attachments. Alternatives in one call (`text="invoice OR faktura"`, `from="npm, GitHub"`). `kind=delivery` answers per parcel (carrier, tracking number, expected time and tracking link, read from the mails; orders not yet sent, and parcels quiet for 14 days apart), `happening=true` lists mail about something that happens at a time, `everywhere=true` also asks the mail service, `count_only` for "how many". |
 | `mail_read` | Up to 10 messages, or a conversation with `thread=true`, internet headers with `headers=true`; shows attachments, times compared with the calendar and, for invitations, the event id. Long tracking links are cut to where they lead (`links=true` for all of them). |
 | `mail_act` | Archive, delete, read, unread, flag, unflag, move, categorize, file or unsubscribe, on ids and groups or on a description (`kind=promotion`). `actions=[...]` does several things at once, `next=true` brings the next deck, `always=sender` or `kind` makes it a standing rule; `next=true` alone deals the next deck. Categorizing teaches pidge. |
 | `mail_draft` | Write or revise a draft (new, reply, reply_all, forward); recipients may be names of people the user mails with. Returns `d4` and a preview; `send=true` also sends it. |
 | `mail_send` | Sends a draft (`action=approve` for a sensitive one, `cancel`, `now`, `status`). |
 | `mail_attachment` | An attachment as text (documents converted to Markdown), or `mode=save` for a download link (hosted) or a file in Downloads (local). |
 | `calendar_agenda` | Events for today, tomorrow, this or next week, N days or just the next one, across all calendars, in the user's timezone; `pending_only` for unanswered invitations. |
-| `calendar_act` | Every change: create (also from the time a mail says, or its `.ics`), update, invite or uninvite, accept, tentative, decline, cancel, delete, move; or many events at once with `range` (`clear` does the right thing per event). |
+| `calendar_act` | Every change: create (also from the time a mail says, or its `.ics`), update, invite or uninvite, accept, tentative, decline, cancel, delete, move; or many events at once with `range` (`clear` does the right thing per event); `events=[...]` creates several at once. |
 | `calendar_availability` | Free windows of a given length within working hours, optionally with other people's free/busy. |
 | `undo` | Takes back a change to mail or the calendar, or mail on its way: the latest, or `id=q7`. `instead=archive` does something else with the same messages. |
 | `settings` | Mailboxes (`connect`, `disconnect`, `ai`, `ai_off`, `sign_out_everywhere`), categories and rules, standing rules (`forget`), VIPs, muted senders, policy (`send`, `notify`, `bulk`, `delete`, `ask_over`, `sends_per_hour`) and preferences (timezone, default sender, working hours, ...). |
@@ -273,6 +273,7 @@ How the tools behave together:
   seen, changed and stopped only by its own user, and forgotten 15 minutes after it ends.
 - **Skills.** Clients with the Skills over MCP extension can load `pidge-inbox`, `pidge-mail` and
   `pidge-calendar`, which say how to go about each in more words than the instructions.
+- **Accounts.** `account` may be part of an address when only one mailbox has it.
 - **Log.** Each call names the client's protocol version and what it can do (extensions, forms).
   Questions are logged with the answer and how it was given (form or card), skills with when they are
   read.

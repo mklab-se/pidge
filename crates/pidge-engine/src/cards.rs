@@ -20,6 +20,12 @@ pub const MIME: &str = "text/html;profile=mcp-app";
 pub const EXTENSION: &str = "io.modelcontextprotocol/ui";
 /// Where a result carries its card.
 pub const META_KEY: &str = "se.mklab.pidge/card";
+/// The `intent` the card gives its own calls, so that what the user did there
+/// can be told to their agent.
+pub const CARD_INTENT: &str = "pressed in the pidge card";
+/// How long the agent's next answer may still tell what was pressed.
+pub const TOLD_MINUTES: i64 = 6 * 60;
+
 /// The tool behind a card's yes and no buttons.
 pub const PRESS_TOOL: &str = "pidge_card";
 
@@ -122,6 +128,7 @@ mod tests {
         assert!(!html.contains("http://") && !html.contains("https://"));
         assert!(!html.contains("__VERSION__"));
         assert!(!html.contains('\u{2014}'));
+        assert!(html.contains(CARD_INTENT), "the card names its own calls");
     }
 
     #[test]

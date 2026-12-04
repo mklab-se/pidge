@@ -195,7 +195,12 @@ async fn run_find(user: Arc<User>, input: FindInput) -> OpResult<Output> {
         || filter.since.is_some_and(|s| s < window_start);
     let searchable = sel.text.is_some() || sel.from.is_some();
     let mut searched = false;
-    if (reaches_back || (searchable && (found.len() < FEW || input.everywhere.unwrap_or(false))))
+    // A mailbox still on its first load: what the index has so far may be
+    // little, so the mail service is asked too.
+    let loading = !report.loading.is_empty() && found.len() < limit;
+    if (reaches_back
+        || loading
+        || (searchable && (found.len() < FEW || input.everywhere.unwrap_or(false))))
         && sel.kind.is_none()
         && sel.category.is_none()
         && sel.happening.is_none()
@@ -373,8 +378,44 @@ async fn parcels(
     tz: chrono_tz::Tz,
     now: DateTime<Utc>,
 ) -> Output {
-    use crate::delivery::{Details, Parcel, Status};
-    let all = crate::delivery::parcels(found);
+    use crate::delivery::{Details, Parcel, QUIET_DAYS, Status};
+    let mut all = crate::delivery::parcels(found);
+    // Orders the shops have confirmed and not yet sent: the first news of a
+    // parcel, in the last three weeks.
+    let orders: Vec<Stored> = user
+        .store
+        .query(&Filter {
+            since: Some(now - Duration::days(21)),
+            limit: Some(2000),
+            ..Default::default()
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| crate::delivery::order_confirmation(&s.item))
+        .collect();
+    let domain = |s: &Stored| {
+        s.item
+            .from
+            .address
+            .rsplit('@')
+            .next()
+            .unwrap_or("")
+            .to_lowercase()
+    };
+    for o in &orders {
+        // A later mail from the same shop about the parcel: it is sent.
+        let sent = all.iter().any(|p| {
+            p.mails
+                .iter()
+                .any(|m| domain(m) == domain(o) && m.item.received_at >= o.item.received_at)
+        });
+        if !sent {
+            all.push(Parcel {
+                status: Status::Ordered,
+                mails: vec![o],
+            });
+        }
+    }
     // Read the mails of parcels on their way (newest first, a few each).
     let wanted: Vec<&Stored> = all
         .iter()
@@ -432,14 +473,49 @@ async fn parcels(
             None => merged.push((p, d)),
         }
     }
+    // "Ready for collection" and, later, "collected" from the same sender
+    // without different numbers: the same parcel, here.
+    let here_news: Vec<(String, DateTime<Utc>, Option<String>)> = merged
+        .iter()
+        .filter(|(p, _)| p.status == Status::Delivered)
+        .map(|(p, d)| {
+            (
+                p.mails[0].item.from.address.to_lowercase(),
+                p.mails[0].item.received_at,
+                d.tracking.clone(),
+            )
+        })
+        .collect();
+    for (p, d) in merged.iter_mut() {
+        if p.status == Status::Delivered || p.status == Status::Ordered {
+            continue;
+        }
+        let from = p.mails[0].item.from.address.to_lowercase();
+        let at = p.mails[0].item.received_at;
+        if here_news.iter().any(|(f, t, n)| {
+            *f == from
+                && *t > at
+                && *t - at <= Duration::days(10)
+                && (n.is_none() || d.tracking.is_none() || *n == d.tracking)
+        }) {
+            p.status = Status::Delivered;
+        }
+    }
     let unread = wanted.len() - texts.len().min(wanted.len());
     let mut text = String::new();
     for n in notes {
         text.push_str(&format!("Note: {n}\n"));
     }
+    let quiet_since = now - Duration::days(QUIET_DAYS);
+    let quiet =
+        |p: &Parcel<'_>| p.status != Status::Ordered && p.mails[0].item.received_at < quiet_since;
     let coming: Vec<_> = merged
         .iter()
-        .filter(|(p, _)| p.status != Status::Delivered)
+        .filter(|(p, _)| p.status != Status::Delivered && !quiet(p))
+        .collect();
+    let silent: Vec<_> = merged
+        .iter()
+        .filter(|(p, _)| p.status != Status::Delivered && quiet(p))
         .collect();
     let here: Vec<_> = merged
         .iter()
@@ -457,7 +533,10 @@ async fn parcels(
             parts.push(format!("expected {}", crate::dates::words(w, tz)));
         }
         if let Some(l) = &d.link {
-            parts.push(format!("track: {}", render::cap_inline(l, 300)));
+            parts.push(format!(
+                "track: {}",
+                render::cap_inline(&crate::delivery::short_link(l), 200)
+            ));
         }
         if parts.is_empty() {
             String::new()
@@ -469,6 +548,15 @@ async fn parcels(
     for (p, d) in coming.iter().take(30) {
         text.push_str(&crate::ops::inbox::parcel_line(user, p, tz, now));
         text.push_str(&detail_line(d));
+    }
+    if !silent.is_empty() {
+        text.push_str(&format!(
+            "No news for {QUIET_DAYS} days or more, so most likely here ({}):\n",
+            silent.len()
+        ));
+        for (p, _) in silent.iter().take(15) {
+            text.push_str(&crate::ops::inbox::parcel_line(user, p, tz, now));
+        }
     }
     text.push_str(&format!("Delivered ({}):\n", here.len()));
     for (p, _) in here.iter().take(15) {

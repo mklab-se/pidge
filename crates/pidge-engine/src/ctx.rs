@@ -336,17 +336,39 @@ impl User {
     }
 
     /// The provider for one of the user's mailboxes.
+    /// The whole address, or a part of it that only one mailbox has
+    /// ("gmail", "terrasense").
     pub fn provider(&self, account: &str) -> OpResult<Arc<dyn Provider>> {
-        self.providers()
-            .into_iter()
+        let all = self.providers();
+        if let Some(p) = all
+            .iter()
             .find(|p| p.address().eq_ignore_ascii_case(account))
-            .ok_or_else(|| {
-                OpError::new(
+        {
+            return Ok(p.clone());
+        }
+        let part = account.trim().trim_start_matches('@').to_lowercase();
+        let like: Vec<_> = all
+            .iter()
+            .filter(|p| !part.is_empty() && p.address().to_lowercase().contains(&part))
+            .collect();
+        match like.as_slice() {
+            [one] => Ok((*one).clone()),
+            _ => {
+                let names: Vec<&str> = all.iter().map(|p| p.address()).collect();
+                Err(OpError::new(
                     ErrorKind::NotFound,
-                    format!("{account} is not one of your mailboxes"),
-                )
-                .with_hint("settings lists them")
-            })
+                    format!(
+                        "{account} is {} of the user's mailboxes, which are: {}",
+                        if like.is_empty() {
+                            "not one"
+                        } else {
+                            "more than one"
+                        },
+                        names.join(", ")
+                    ),
+                ))
+            }
+        }
     }
 
     /// All mailboxes, or the one named (which must be the user's own).

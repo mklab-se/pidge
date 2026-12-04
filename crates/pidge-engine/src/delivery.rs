@@ -10,6 +10,8 @@ use regex::Regex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Status {
+    /// Ordered: the shop has confirmed it, nothing has been sent yet.
+    Ordered,
     OnItsWay,
     OutForDelivery,
     ToCollect,
@@ -19,6 +21,7 @@ pub enum Status {
 impl Status {
     pub fn as_str(self) -> &'static str {
         match self {
+            Status::Ordered => "ordered",
             Status::OnItsWay => "on_its_way",
             Status::OutForDelivery => "out_for_delivery",
             Status::ToCollect => "to_collect",
@@ -28,6 +31,7 @@ impl Status {
 
     pub fn words(self) -> &'static str {
         match self {
+            Status::Ordered => "ordered, not sent yet",
             Status::OnItsWay => "on its way",
             Status::OutForDelivery => "out for delivery",
             Status::ToCollect => "to collect",
@@ -79,6 +83,13 @@ const DELIVERED: &[&str] = &[
     "utlämnad",
     "utlämnat",
     "uthämtat",
+    // Picked up by the user (UPS My Choice: "Parcel Has Been Collected").
+    "has been collected",
+    "was collected",
+    "picked up by you",
+    "har hämtats",
+    "är hämtat",
+    "hämtades",
 ];
 /// Not (yet) delivered, though the word is there.
 const NOT_DELIVERED: &[&str] = &[
@@ -294,6 +305,76 @@ pub async fn read_ahead(user: &std::sync::Arc<crate::ctx::User>) {
         }
         read += 1;
         let _ = user.message(&s.item.account, &s.item.id).await;
+    }
+}
+
+/// Mail confirming an order: the parcel's first news, before it is sent.
+const ORDER_WORDS: &[&str] = &[
+    "orderbekräftelse",
+    "order confirmation",
+    "order confirmed",
+    "bekräftelse på din beställning",
+    "tack för din beställning",
+    "tack för din order",
+    "tack för ditt köp",
+    "vi har tagit emot din beställning",
+    "din beställning är mottagen",
+    "thank you for your order",
+    "thanks for your order",
+    "thank you for your purchase",
+    "we've received your order",
+    "we have received your order",
+    "your order has been received",
+    "your order is confirmed",
+];
+
+/// Does this mail confirm an order (not an invoice, not a shipment)?
+pub fn order_confirmation(m: &MailItem) -> bool {
+    let subject = m.subject.to_lowercase();
+    has(&subject, ORDER_WORDS)
+        && !has(
+            &subject,
+            &["faktura", "invoice", "fri frakt", "free shipping"],
+        )
+        && status(m).is_none()
+}
+
+/// After this many days without news a parcel has usually come.
+pub const QUIET_DAYS: i64 = 14;
+
+/// A tracking link without what only tracks the reader (utm_, WT., ...):
+/// what is left identifies the parcel. Long links are cut to their address.
+pub fn short_link(link: &str) -> String {
+    const KEEP: &[&str] = &[
+        "track", "trk", "num", "id", "order", "shipment", "parcel", "kolli", "code", "ref",
+    ];
+    let Ok(mut url) = url::Url::parse(link) else {
+        return link.chars().take(160).collect();
+    };
+    let kept: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(k, _)| {
+            let k = k.to_lowercase();
+            !k.starts_with("utm") && !k.starts_with("wt.") && KEEP.iter().any(|w| k.contains(w))
+        })
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    if kept.is_empty() {
+        url.set_query(None);
+    } else {
+        url.query_pairs_mut().clear().extend_pairs(kept);
+    }
+    url.set_fragment(None);
+    let out = url.to_string();
+    if out.chars().count() > 160 {
+        format!(
+            "{}://{}{}",
+            url.scheme(),
+            url.host_str().unwrap_or(""),
+            url.path().chars().take(60).collect::<String>()
+        )
+    } else {
+        out
     }
 }
 
@@ -586,5 +667,53 @@ pub(crate) mod tests {
             tz,
         );
         assert_eq!(shop.tracking, None);
+    }
+
+    #[test]
+    fn collected_means_here_and_orders_are_seen() {
+        assert_eq!(
+            at(
+                "mcinfo@ups.com",
+                "UPS My Choice - Parcel Has Been Collected"
+            ),
+            Some(Status::Delivered)
+        );
+        assert_eq!(
+            at(
+                "mcinfo@ups.com",
+                "UPS My Choice - Parcel Ready for Collection"
+            ),
+            Some(Status::ToCollect)
+        );
+        let order = mail(
+            "o1",
+            "order@shop.example.com",
+            "Orderbekräftelse",
+            BulkHint::Focused,
+            false,
+            1,
+        );
+        assert!(order_confirmation(&order));
+        let invoice = mail(
+            "o2",
+            "order@shop.example.com",
+            "Faktura för din beställning",
+            BulkHint::Focused,
+            false,
+            1,
+        );
+        assert!(!order_confirmation(&invoice));
+    }
+
+    #[test]
+    fn tracking_links_lose_what_only_tracks_the_reader() {
+        assert_eq!(
+            short_link(
+                "https://www.ups.com/track?loc=en_SE&Requester=SBN&tracknum=1Z47215E0418286011&AgreeToTermsAndConditions=yes&WT.z_eCTAid=ct1&WT.z_edatesent=12012026"
+            ),
+            "https://www.ups.com/track?tracknum=1Z47215E0418286011"
+        );
+        let long = format!("https://shop.example.com/progress?{}", "x=1&".repeat(80));
+        assert_eq!(short_link(&long), "https://shop.example.com/progress");
     }
 }

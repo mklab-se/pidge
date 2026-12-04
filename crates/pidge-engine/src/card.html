@@ -102,6 +102,11 @@
     return c.filter(b => b && b.type === "text").map(b => str(b.text)).join("\n");
   }
 
+  // The answer's own first line: notes about earlier things come first.
+  function firstLine(result) {
+    return textOf(result).split("\n").find(l => l.trim() && !l.startsWith("Note: ")) || "";
+  }
+
   async function call(name, args) {
     const result = await request("tools/call", { name, arguments: args });
     if (result && result.isError) throw new Error(textOf(result) || "pidge could not do it");
@@ -148,7 +153,7 @@
           try {
             const r = await call("mail_act", { action: a, ids: [g.id], intent: "pressed in the pidge card" });
             box.classList.add("done");
-            status.textContent = (textOf(r).split("\n")[0]) || ("Done: " + PAST[a] + ".");
+            status.textContent = (firstLine(r)) || ("Done: " + PAST[a] + ".");
             tell(PAST[a] + " " + g.count + " in " + g.title + " (" + g.id + ")");
           } catch (e) {
             status.classList.add("error");
@@ -202,7 +207,7 @@
       row.querySelectorAll("button").forEach(x => x.disabled = true);
       try {
         const r = await call("pidge_card", { token: p.token, answer: yes ? "yes" : "no" });
-        status.textContent = textOf(r).split("\n")[0];
+        status.textContent = firstLine(r);
         tell((yes ? "pressed “" + p.yes + "”" : "said no") + " (" + str(p.about) + ")");
       } catch (e) {
         status.classList.add("error");
@@ -223,7 +228,7 @@
   function show(card, result) {
     root.replaceChildren();
     if (!card) {
-      const t = textOf(result).split("\n")[0];
+      const t = firstLine(result);
       if (t) root.append(el("p", { class: "note" }, t));
       return;
     }
@@ -231,7 +236,7 @@
     if (card.kind === "deck") box = deck(card.data);
     else if (card.kind === "draft") box = draft(card.data);
     else if (card.kind === "ask" && card.press) box = el("div", { class: "message" }, str(card.press.message));
-    else box = el("p", { class: "note" }, textOf(result).split("\n")[0]);
+    else box = el("p", { class: "note" }, firstLine(result));
     root.append(box);
     if (card.press) press(card.press, root);
   }

@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.4.0] - 2026-12-04
+
+What the activity log of the first days with cards, and with a second user, showed.
+
+### Fixed
+
+- **A draft is never sent twice.** An agent that missed a send (pressed in a card) could send the same
+  draft again, and it went out a second time. Now the second send answers that it was already sent.
+
+### Added
+
+- **The agent hears what was pressed in a card:** its next answer starts with what the user did
+  there, so it does not do it again.
+- **Parcels:** orders a shop has confirmed but not sent are listed ("ordered, not sent yet");
+  "collected" means the user has the parcel, and closes the earlier "ready for collection"; parcels
+  without news for 14 days are listed apart as most likely here; tracking links lose their tracking
+  of the reader.
+- `calendar_act action=create events=[...]` creates several events in one call.
+- `account` takes part of an address ("gmail", "terrasense") when only one mailbox has it, and an
+  unknown one is answered with the user's mailboxes.
+- `ARCHITECTURE.md`: the crates, how a call is answered, the Azure services and how they connect,
+  sign-in, the CLI.
+
+### Changed
+
+- While a mailbox is still loading for the first time, `mail_find` also asks the mail service, so
+  "my latest mail" is not empty in the first minutes.
+
 ## [3.3.0] - 2026-12-01
 
 pidge now builds with the latest stable Rust, and its dependencies are on their newest versions.

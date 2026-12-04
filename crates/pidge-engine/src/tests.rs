@@ -2429,6 +2429,87 @@ mod questions {
     }
 
     #[tokio::test]
+    async fn what_was_pressed_in_a_card_is_told_to_the_agent() {
+        let (user, fake) = setup().await;
+        let server = crate::mcp::PidgeServer::new(Source(user.clone()));
+        call(&user, "mail_find", json!({})).await.unwrap();
+        let r = tool(
+            &server,
+            cards(),
+            "mail_draft",
+            json!({ "kind": "new", "to": ["anna@example.se"], "subject": "Hej", "body": "Ses i morgon" }),
+            None,
+        )
+        .await;
+        let c = card(&r);
+        let token = c["press"]["token"].as_str().unwrap().to_string();
+        let draft = c["data"]["draft"].as_str().unwrap().to_string();
+        tool(&server, cards(), "pidge_card", press(&token, "yes"), None).await;
+        // The agent, not knowing, sends it again: it is told, and nothing
+        // goes out twice.
+        let r = tool(
+            &server,
+            context(NEW, json!({})),
+            "mail_send",
+            json!({ "draft": draft }),
+            None,
+        )
+        .await;
+        let said = text(&r);
+        assert!(
+            said.contains("In the pidge card the user pressed"),
+            "{said}"
+        );
+        user.finish().await;
+        let r = tool(
+            &server,
+            context(NEW, json!({})),
+            "mail_send",
+            json!({ "draft": draft }),
+            None,
+        )
+        .await;
+        assert!(text(&r).contains("already sent"), "{}", text(&r));
+        user.finish().await;
+        assert_eq!(fake.sent.lock().unwrap().len(), 1);
+
+        // A group archived in the card: the next answer says so.
+        let deck = tool(
+            &server,
+            cards(),
+            "mail_inbox",
+            json!({ "scope": "all" }),
+            None,
+        )
+        .await;
+        let g = card(&deck)["data"]["groups"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        tool(
+            &server,
+            cards(),
+            "mail_act",
+            json!({ "action": "archive", "ids": [g], "intent": crate::cards::CARD_INTENT }),
+            None,
+        )
+        .await;
+        let next = tool(
+            &server,
+            context(NEW, json!({})),
+            "mail_find",
+            json!({}),
+            None,
+        )
+        .await;
+        assert!(
+            text(&next).contains("In the pidge card the user did: Archived"),
+            "{}",
+            text(&next)
+        );
+    }
+
+    #[tokio::test]
     async fn a_long_search_is_a_task_only_its_user_can_see() {
         let (user, _) = setup().await;
         let server = crate::mcp::PidgeServer::new(Source(user.clone()));
@@ -2580,6 +2661,30 @@ async fn mail_the_user_answered_waits_no_more() {
     assert!(!waits(&user));
 }
 
+/// A day three days ahead in Swedish words ("7 december 09:50-13:50"), so
+/// that the test does not age.
+fn in_three_days(time: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "januari",
+        "februari",
+        "mars",
+        "april",
+        "maj",
+        "juni",
+        "juli",
+        "augusti",
+        "september",
+        "oktober",
+        "november",
+        "december",
+    ];
+    use chrono::Datelike;
+    let d = (Utc::now() + Duration::days(3))
+        .with_timezone(&chrono_tz::Europe::Stockholm)
+        .date_naive();
+    format!("{} {} {time}", d.day(), MONTHS[d.month0() as usize])
+}
+
 #[tokio::test]
 async fn parcels_come_with_carrier_number_and_time() {
     let (user, fake) = setup().await;
@@ -2609,7 +2714,10 @@ async fn parcels_come_with_carrier_number_and_time() {
         ),
         (
             "d2".to_string(),
-            "Beräknad leverans: 3 december 09:50-13:50\nhttps://www.fedex.com/fedextrack/?trknbr=385203566856".to_string(),
+            format!(
+                "Beräknad leverans: {}\nhttps://www.fedex.com/fedextrack/?trknbr=385203566856",
+                in_three_days("09:50-13:50")
+            ),
         ),
     ]);
     call(&user, "mail_inbox", json!({})).await.unwrap();
@@ -2621,4 +2729,124 @@ async fn parcels_come_with_carrier_number_and_time() {
     assert!(out.text.contains("FedEx 385203566856"), "{}", out.text);
     assert!(out.text.contains("09:50-13:50"), "{}", out.text);
     assert!(out.text.contains("fedextrack"), "{}", out.text);
+}
+
+#[tokio::test]
+async fn a_draft_is_never_sent_twice() {
+    let (user, fake) = setup().await;
+    call(&user, "mail_find", json!({})).await.unwrap();
+    let d = call(
+        &user,
+        "mail_draft",
+        json!({ "kind": "new", "to": ["anna@example.se"], "subject": "Hej", "body": "Ses!" }),
+    )
+    .await
+    .unwrap();
+    let draft = d.data["draft"].as_str().unwrap().to_string();
+    call(
+        &user,
+        "mail_send",
+        json!({ "draft": draft, "action": "now" }),
+    )
+    .await
+    .unwrap();
+    let again = call(&user, "mail_send", json!({ "draft": draft }))
+        .await
+        .unwrap();
+    assert_eq!(again.data["status"], "already_sent", "{}", again.text);
+    user.finish().await;
+    assert_eq!(fake.sent.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn parcels_age_out_get_collected_and_start_as_orders() {
+    let (user, fake) = setup().await;
+    let ups = |id: &str, subject: &str, age_h: i64| {
+        let mut m = mail(
+            id,
+            "mcinfo@ups.com",
+            subject,
+            BulkHint::Focused,
+            false,
+            age_h,
+        );
+        m.preview = "Your parcel".into();
+        m
+    };
+    let mut old = mail(
+        "old1",
+        "shipping@socks.example.com",
+        "Your order has been sent!",
+        BulkHint::Focused,
+        false,
+        24 * 20,
+    );
+    old.preview = "On its way".into();
+    old.folder = Folder::Archive;
+    let order = mail(
+        "ord1",
+        "order@robots.example.com",
+        "Orderbekräftelse",
+        BulkHint::Focused,
+        false,
+        24 * 2,
+    );
+    fake.mail.lock().unwrap().extend([
+        ups("u1", "UPS My Choice - Parcel Ready for Collection", 48),
+        ups("u2", "UPS My Choice - Parcel Has Been Collected", 2),
+        old,
+        order,
+    ]);
+    call(&user, "mail_inbox", json!({})).await.unwrap();
+    sorted(&user).await;
+    let out = call(
+        &user,
+        "mail_find",
+        json!({ "kind": "delivery", "since": "35d" }),
+    )
+    .await
+    .unwrap();
+    let t = &out.text;
+    let coming = t.split("Delivered (").next().unwrap();
+    assert!(!coming.contains("Ready for Collection"), "{t}");
+    assert!(t.contains("ordered, not sent yet"), "{t}");
+    assert!(t.contains("most likely here (1)"), "{t}");
+}
+
+#[tokio::test]
+async fn account_takes_part_of_an_address() {
+    let (user, _) = setup().await;
+    assert_eq!(user.provider("example").unwrap().address(), ME);
+    let err = user.provider("gmail").err().unwrap();
+    assert!(err.message.contains(ME), "{}", err.message);
+}
+
+#[tokio::test]
+async fn several_events_are_created_in_one_call() {
+    let (user, fake) = setup().await;
+    let out = call(
+        &user,
+        "calendar_act",
+        json!({ "action": "create", "events": [
+            { "title": "Båt dit", "start": "tomorrow 19:15", "end": "+45m" },
+            { "title": "Båt hem", "start": "tomorrow 22:30", "end": "+5m" },
+        ]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out.data["events"].as_array().unwrap().len(),
+        2,
+        "{}",
+        out.text
+    );
+    settle(&user).await;
+    let creates = fake
+        .cal_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.starts_with("create"))
+        .count();
+    assert_eq!(creates, 2);
 }

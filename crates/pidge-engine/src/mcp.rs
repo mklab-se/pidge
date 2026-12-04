@@ -422,7 +422,19 @@ impl<S: UserSource> PidgeServer<S> {
         if let Some(d) = ask.input.get("draft").and_then(Value::as_str) {
             let _ = user.store.delete_doc("press-of", d);
         }
-        self.decide(user, ask, yes, !yes, client, "card").await
+        let what = ask.yes.clone();
+        let done = self.decide(user, ask, yes, !yes, client, "card").await;
+        // The agent did not see the press: its next answer tells it.
+        if done.is_error != Some(true) {
+            let line = first_line(&done);
+            let note = if yes {
+                format!("In the pidge card the user pressed \"{what}\": {line} Do not do it again.")
+            } else {
+                format!("In the pidge card the user said no: {line}")
+            };
+            let _ = user.store.push_passing_note(&note, cards::TOLD_MINUTES);
+        }
+        done
     }
 
     /// Carry out the user's answer to a question.
@@ -535,6 +547,16 @@ impl<S: UserSource> PidgeServer<S> {
     }
 }
 
+/// An answer's own first line (notes about earlier things come first).
+fn first_line(r: &CallToolResult) -> String {
+    r.content
+        .iter()
+        .filter_map(|c| c.as_text().map(|t| t.text.clone()))
+        .flat_map(|t| t.lines().map(str::to_string).collect::<Vec<_>>())
+        .find(|l| !l.trim().is_empty() && !l.starts_with("Note: "))
+        .unwrap_or_default()
+}
+
 /// Keep a question for the user's answer; its random name is the token.
 fn keep_question(user: &Arc<User>, tool: &str, ask: &Ask) -> Option<String> {
     let id = format!("{:032x}", rand::random::<u128>());
@@ -616,10 +638,27 @@ impl<S: UserSource> ServerHandler for PidgeServer<S> {
                         asking: asking_of(&context),
                         cards: draws_cards(&context),
                     };
+                    let from_card =
+                        args.get("intent").and_then(Value::as_str) == Some(cards::CARD_INTENT);
                     if takes_tasks(&context) && long_running(&name, &args) {
                         self.as_task(user, name.clone(), args, client.clone(), reach)
                     } else {
-                        self.run(&user, &name, args, client.as_ref(), reach).await
+                        let response = self.run(&user, &name, args, client.as_ref(), reach).await;
+                        // What the card did, the agent did not see: its next
+                        // answer tells it.
+                        if from_card
+                            && let CallToolResponse::Complete(r) = &response
+                            && r.is_error != Some(true)
+                        {
+                            let _ = user.store.push_passing_note(
+                                &format!(
+                                    "In the pidge card the user did: {} Do not do it again.",
+                                    first_line(r)
+                                ),
+                                cards::TOLD_MINUTES,
+                            );
+                        }
+                        response
                     }
                 }
             },

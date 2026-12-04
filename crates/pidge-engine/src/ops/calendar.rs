@@ -589,7 +589,25 @@ pub struct CalendarInput {
     pub account: Option<String>,
     /// Carry out a plan (p5) after the user agreed.
     pub plan: Option<String>,
+    /// For `create`: several events in one call, each {title, start, end,
+    /// all_day, location, body}; `account` applies to all.
+    pub events: Option<Vec<NewEvent>>,
 }
+
+/// One of several events to create at once (no invitations: those go one
+/// at a time).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+pub struct NewEvent {
+    pub title: Option<String>,
+    pub start: Option<String>,
+    pub end: Option<String>,
+    pub all_day: Option<bool>,
+    pub location: Option<String>,
+    pub body: Option<String>,
+}
+
+/// Most events created in one call.
+const MAX_EVENTS: usize = 20;
 
 pub fn act() -> OpDef {
     op(
@@ -599,7 +617,7 @@ pub fn act() -> OpDef {
             summary: "Change the calendar: create, update, answer, cancel, delete, move, clear a day",
             description: "Calendar: every change. action=create with title and start (\"tomorrow 15:00\"), or \
 from_message=m12 when a mail says the time (give a short title; nothing else is needed). \
-action=update id=e3: only what changes; add_attendees=[Anna] invites someone. action=accept, \
+events=[{title,start,end,location},...] creates several at once. action=update id=e3: only what changes; add_attendees=[Anna] invites someone. action=accept, \
 tentative or decline answers an invitation (id=e3, or the e-mail m12). action=cancel or delete \
 id=e3. Without id, range and text say which events: \"cancel everything today\" is action=clear \
 range=today. The answer has an id (q7); undo takes it back. What e-mails other people (invitations, \
@@ -645,6 +663,41 @@ async fn run_act(user: Arc<User>, mut input: CalendarInput) -> OpResult<Output> 
         .trim()
         .to_ascii_lowercase();
     let id = input.id.clone().filter(|i| !i.trim().is_empty());
+    if let Some(events) = input.events.take().filter(|e| !e.is_empty()) {
+        if action != "create" && !action.is_empty() {
+            return Err(OpError::usage("events=[...] is for action=create"));
+        }
+        if events.len() > MAX_EVENTS {
+            return Err(OpError::usage(format!(
+                "at most {MAX_EVENTS} events at a time"
+            )));
+        }
+        let mut lines = Vec::new();
+        let mut data = Vec::new();
+        for e in events {
+            let one = CalendarInput {
+                title: e.title,
+                start: e.start,
+                end: e.end,
+                all_day: e.all_day,
+                location: e.location,
+                body: e.body,
+                account: input.account.clone(),
+                ..Default::default()
+            };
+            match run_event(user.clone(), event_input("create".into(), one), false).await {
+                Ok(out) => {
+                    lines.push(out.text);
+                    data.push(out.data);
+                }
+                Err(err) => {
+                    lines.push(format!("Not created: {}", err.full()));
+                    data.push(json!({ "error": err.message }));
+                }
+            }
+        }
+        return Ok(Output::new(lines.join("\n"), json!({ "events": data })));
+    }
     match (action.as_str(), id) {
         ("accept" | "tentative" | "decline" | "yes" | "maybe" | "no", Some(ids)) => {
             respond(&user, &ids, &action, &input).await

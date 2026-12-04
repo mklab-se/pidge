@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use pidge_core::provider::{DraftKind, DraftSpec};
 use pidge_store::{HandleKind, OutboxEntry};
 use schemars::JsonSchema;
@@ -337,7 +337,31 @@ pub async fn queue_send(user: &Arc<User>, handle: &str, how: SendHow) -> OpResul
             "your policy does not allow pidge to send mail",
         ));
     }
+    if let Some((at, summary)) = user
+        .store
+        .get_doc::<(DateTime<Utc>, String)>(outbox::SENT_DOC, &t.handle)?
+    {
+        let tz = user.tz().await;
+        return Ok(Output::new(
+            format!(
+                "{} was already sent {summary}, {}. Nothing was sent again.",
+                t.handle,
+                render::local(at, tz)
+            ),
+            json!({ "draft": t.handle, "status": "already_sent", "sent_at": at }),
+        ));
+    }
     let existing = user.store.outbox_entry(&t.handle)?;
+    if existing
+        .as_ref()
+        .is_some_and(|e| e.status == "held" || e.status == "sending")
+        && how == SendHow::Hold
+    {
+        return Ok(Output::new(
+            format!("{} is already on its way; nothing more to do.", t.handle),
+            json!({ "draft": t.handle, "status": "held" }),
+        ));
+    }
     let draft = provider.get_draft(&t.id).await?;
     if draft.to.is_empty() && draft.cc.is_empty() && draft.bcc.is_empty() {
         return Err(OpError::usage("the draft has no recipients"));

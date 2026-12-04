@@ -18,6 +18,9 @@ use serde_json::json;
 use crate::ctx::{Frontend, User};
 use crate::render;
 
+/// When a draft went out, and to whom: `(time, summary)`.
+pub const SENT_DOC: &str = "sentdraft";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     Low,
@@ -286,6 +289,14 @@ pub async fn tick(user: &Arc<User>) {
         match result {
             Ok(()) => {
                 let _ = user.store.remove_outbox(&e.draft);
+                // A sent draft is never sent again (an agent that missed the
+                // send, a second button press).
+                let _ = user.store.put_doc(
+                    SENT_DOC,
+                    &e.draft,
+                    &(Utc::now(), e.summary.clone()),
+                    Some(Utc::now() + chrono::Duration::days(60)),
+                );
                 let _ = user
                     .store
                     .push_passing_note(&format!("Sent {}.", e.summary), 30);

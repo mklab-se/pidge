@@ -14,7 +14,7 @@ cargo run -- --help                      # Run the CLI
 
 ## Architecture
 
-Rust workspace, one engine and three thin frontends. Design: `docs/superpowers/specs/2026-11-05-pidge-2-ground-up-rethink-design.md`.
+Rust workspace, one engine and three thin frontends. Overview with diagrams (crates, Azure, sign-in): `ARCHITECTURE.md`; keep it current when the shape changes. Design: `docs/superpowers/specs/2026-11-05-pidge-2-ground-up-rethink-design.md`.
 
 ```
 crates/
@@ -56,7 +56,7 @@ deploy/azure/     # Bicep + deploy.sh + Dockerfile for pidge-mcp on Container Ap
 - **Queue:** a change goes through `queue::submit`: the index changes now (with a `pending` row that survives syncs), the provider is called when the instruction is due. How long that is (0 s to 60 s) is internal: never mention it in an answer. On the CLI it runs inline. `queue::undo` drops what is queued and sends the opposite of what is done. A failure restores the index and leaves a note; `registry::run` puts notes on top of the next answer.
 - **Few calls:** answers carry everything needed to talk without another call; an operation takes many ids, groups (`g4`) and alternatives at once. Reads never wait for sorting, AI or lookups (`classify::sort_new` runs them in the background).
 - **Plans:** only a description that matches more than `policy.ask_over` messages, and calendar changes that e-mail people, return a plan (a doc in the store, 15 min) that the next call applies. Policy lives in prefs (`send: hold|confirm|allow|deny`, `notify`, `bulk`, `delete`).
-- **Sending:** only `mail_send` sends, only drafts, through `outbox.rs`: risk assessment (recipients, first contact, forwards, attachments, identity/card numbers, the user's AI) sets a 10 s / 30 s / 2 min hold or approval. The hourly cap (`policy.sends_per_hour`, default 30) counts sends, invitations, cancellations, RSVP messages and unsubscribe e-mails.
+- **Sending:** only `mail_send` sends, only drafts, each once (doc `sentdraft`), through `outbox.rs`: risk assessment (recipients, first contact, forwards, attachments, identity/card numbers, the user's AI) sets a 10 s / 30 s / 2 min hold or approval. The hourly cap (`policy.sends_per_hour`, default 30) counts sends, invitations, cancellations, RSVP messages and unsubscribe e-mails.
 - **The user's own yes:** an operation that needs one returns `Output::asking(Ask)`. `registry::asking()` says how to get it: `InChat` (the agent asks, as ever), `CanAsk` (the MCP client can put a form to the user: `mcp.rs` does, and an agent's `approve`/`plan` does not count) or `Said` (they just answered yes). Questions are docs of the user, single use, 15 min; `requestState` is only their random name.
 - **Skills over MCP:** `skills.rs`, static `SKILL.md`s; the instructions stay complete for clients without skills.
 - **Cards (MCP Apps):** one view, `ui://pidge/card` (`card.html`, text only, nothing loaded from outside), on the tools in `cards::TOOLS`. The card's data and a button's single-use token go in the result's `_meta` (`se.mklab.pidge/card`), never in the text. Buttons answer through `pidge_card` (visibility `app`, listed only to clients that draw cards); a press runs the question's operation as `Asking::Said`. A draft's button dies when the draft changes (`press-of` doc).

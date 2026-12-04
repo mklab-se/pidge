@@ -30,6 +30,7 @@
   <a href="INSTALL.md">Install</a>
   &nbsp;·&nbsp; <a href="docs/usage.md">Usage</a>
   &nbsp;·&nbsp; <a href="docs/mcp.md">MCP server</a>
+  &nbsp;·&nbsp; <a href="ARCHITECTURE.md">Architecture</a>
 </p>
 
 ---
@@ -114,7 +115,7 @@ and Gmail with Google Calendar ([setup](docs/gmail.md)).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [DEVELOPMENT.md](DEVELOPMENT.md). Changes are listed
+See [ARCHITECTURE.md](ARCHITECTURE.md), [CONTRIBUTING.md](CONTRIBUTING.md) and [DEVELOPMENT.md](DEVELOPMENT.md). Changes are listed
 in [CHANGELOG.md](CHANGELOG.md), newest first.
 
 ## License
