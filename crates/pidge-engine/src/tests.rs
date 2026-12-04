@@ -2409,10 +2409,15 @@ mod questions {
         assert!(with.contains(&"pidge_card".to_string()));
         assert!(!without.contains(&"pidge_card".to_string()));
         let t = server.get_tool("pidge_card").unwrap();
+        let meta = t.meta.unwrap();
         assert_eq!(
-            t.meta.unwrap().0["ui"]["visibility"],
+            meta.0["ui"]["visibility"],
             json!(["app"]),
             "the model never sees it"
+        );
+        assert!(
+            meta.0["ui"].get("resourceUri").is_none(),
+            "it draws no card of its own"
         );
         let r = server
             .read_resource(

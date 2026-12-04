@@ -100,15 +100,20 @@ fn tool_of(op: &OpDef) -> Tool {
             .destructive(false),
     );
     if cards::TOOLS.contains(&op.name) {
-        tool.meta = Some(ui_meta(&["model", "app"]));
+        tool.meta = Some(ui_meta(true, &["model", "app"]));
     }
     tool
 }
 
-fn ui_meta(visibility: &[&str]) -> MetaObject {
-    let Value::Object(map) = serde_json::json!({
-        "ui": { "resourceUri": cards::URI, "visibility": visibility },
-    }) else {
+/// A tool's MCP Apps metadata: drawn with the card, or (no card) only
+/// callable from one.
+fn ui_meta(card: bool, visibility: &[&str]) -> MetaObject {
+    let ui = if card {
+        serde_json::json!({ "resourceUri": cards::URI, "visibility": visibility })
+    } else {
+        serde_json::json!({ "visibility": visibility })
+    };
+    let Value::Object(map) = serde_json::json!({ "ui": ui }) else {
         unreachable!("an object")
     };
     MetaObject::from(map)
@@ -132,7 +137,9 @@ fn press_tool() -> Tool {
         "The user pressed a button in a pidge card. Called by the card only.",
         Arc::new(schema),
     );
-    tool.meta = Some(ui_meta(&["app"]));
+    // No card of its own: it answers presses in cards that are already
+    // drawn (a private tool with a card is refused by ChatGPT).
+    tool.meta = Some(ui_meta(false, &["app"]));
     tool
 }
 

@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- ChatGPT no longer warns "These private tools can't render their widgets: pidge_card": the tool
+  behind the card buttons is only callable from a card and has no card of its own.
+
 ## [3.5.0] - 2026-12-04
 
 ### Added
