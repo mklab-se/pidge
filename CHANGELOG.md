@@ -24,6 +24,7 @@ What the activity log of the first days with cards, and with a second user, show
   unknown one is answered with the user's mailboxes.
 - `ARCHITECTURE.md`: the crates, how a call is answered, the Azure services and how they connect,
   sign-in, the CLI.
+- Dependencies updated to their latest versions.
 
 ### Changed
 
