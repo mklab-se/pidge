@@ -176,7 +176,7 @@ impl Host for LocalHost {
     }
 
     async fn ai_setup(&self) -> OpResult<String> {
-        Ok("The user runs `pidge ai config` in a terminal to set up their own AI key (TypeSafe Jev, OpenAI or Anthropic through Ailloy), then `pidge ai enable`.".into())
+        Ok("The user runs `pidge ai config` in a terminal to set up their own AI key (a decision model through Ailloy: TypeSafe Jev or Microsoft-Decision), then `pidge ai enable`.".into())
     }
 
     async fn deliver_attachment(

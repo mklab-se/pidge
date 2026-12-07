@@ -30,9 +30,9 @@ dependencies = [
 
 [[package]]
 name = "ailloy"
-version = "3.3.0"
+version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca780fe6ae6976c4bc45e21b8ebd665584127c9e35ad9fe664f2f8568becbab3"
+checksum = "1d9864c57a24060e94427a6676d0ee5db3fab30349d19ecc454d8f9e6ec6619a"
 dependencies = [
  "anyhow",
  "async-trait",

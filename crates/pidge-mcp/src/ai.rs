@@ -2,7 +2,7 @@
 //! in its own secret, the status pidge reports when it stops working, and
 //! the Ailloy client built from it.
 //!
-//! Only providers with fixed public endpoints are offered, and the client
+//! Only decision models with fixed public endpoints (TypeSafe) are offered, and the client
 //! is built here from provider + model + key: no URL ever comes from
 //! input, so a user can't point the server at an internal address.
 
@@ -21,16 +21,17 @@ pub const MAX_KEY_LEN: usize = 512;
 #[serde(rename_all = "snake_case")]
 pub enum AiProvider {
     Typesafe,
+    /// Kept so keys saved before Ailloy 4 still read; chat models no longer
+    /// answer eval, so these are not offered and fail as `Failing`.
     Openai,
     Anthropic,
 }
 
 impl AiProvider {
-    pub const ALL: [AiProvider; 3] = [
-        AiProvider::Typesafe,
-        AiProvider::Openai,
-        AiProvider::Anthropic,
-    ];
+    /// What the form offers: eval needs a decision model, and the only one
+    /// with a fixed public endpoint is TypeSafe's (Microsoft-Decision lives
+    /// at the user's own Foundry URL, which the server never takes as input).
+    pub const ALL: [AiProvider; 1] = [AiProvider::Typesafe];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -51,8 +52,6 @@ impl AiProvider {
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "typesafe" | "jev" => Some(AiProvider::Typesafe),
-            "openai" => Some(AiProvider::Openai),
-            "anthropic" => Some(AiProvider::Anthropic),
             _ => None,
         }
     }
@@ -242,7 +241,9 @@ mod tests {
         assert!(check_key("has space").is_err());
         assert_eq!(check_key(" ts-abc123 ").unwrap(), "ts-abc123");
         assert_eq!(check_model(AiProvider::Typesafe, "").unwrap(), "jev-latest");
-        assert!(check_model(AiProvider::Openai, "gpt/../../x").is_err());
+        assert!(check_model(AiProvider::Typesafe, "jev/../../x").is_err());
+        assert_eq!(AiProvider::parse("jev"), Some(AiProvider::Typesafe));
+        assert_eq!(AiProvider::parse("openai"), None);
     }
 
     #[test]

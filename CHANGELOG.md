@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **Ailloy 4.0.** Sorting mail and checking sends use a decision model (TypeSafe Jev or
+  Microsoft-Decision on Microsoft Foundry); chat models no longer answer these questions. Locally,
+  the fallback nodes set in Ailloy (`fallbacks.eval`) are tried in order when the first is out of
+  credits, refuses the key or is down. The hosted `/ai` page offers TypeSafe only; a saved OpenAI
+  or Anthropic key shows as failing and needs replacing.
+- `pidge ai test` asks the eval model pidge uses whether a text is a receipt and says which node
+  answered, instead of sending a chat message to the chat model.
+
 ## [3.8.0] - 2026-12-07
 
 ### Fixed

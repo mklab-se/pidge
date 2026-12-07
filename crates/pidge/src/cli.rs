@@ -167,7 +167,7 @@ pub enum AiCommands {
     Disable,
     /// Show the AI status
     Status,
-    /// Send a test message
+    /// Ask the AI pidge uses whether a text (default: a made-up receipt) is a receipt
     Test { message: Option<String> },
 }
 
