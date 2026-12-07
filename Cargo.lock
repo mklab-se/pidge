@@ -819,14 +819,14 @@ dependencies = [
 
 [[package]]
 name = "console"
-version = "0.16.7"
+version = "0.16.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6d7d7104419e9f286686dbf55e39bcd6671b36c3e3d65eab354be7941b0d03e"
+checksum = "dd750a4de70c5061be919fd94fc5a79d6edb134ca5c1b18e0826c8de9e4f72f3"
 dependencies = [
  "encode_unicode",
  "libc",
  "unicode-width",
- "windows-link 0.2.1",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -2771,7 +2771,7 @@ dependencies = [
 
 [[package]]
 name = "pidge"
-version = "3.7.0"
+version = "3.8.0"
 dependencies = [
  "ailloy",
  "anyhow",
@@ -2809,7 +2809,7 @@ dependencies = [
 
 [[package]]
 name = "pidge-client"
-version = "3.7.0"
+version = "3.8.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2832,7 +2832,7 @@ dependencies = [
 
 [[package]]
 name = "pidge-core"
-version = "3.7.0"
+version = "3.8.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2849,7 +2849,7 @@ dependencies = [
 
 [[package]]
 name = "pidge-engine"
-version = "3.7.0"
+version = "3.8.0"
 dependencies = [
  "ailloy",
  "async-trait",
@@ -2872,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "pidge-gmail"
-version = "3.7.0"
+version = "3.8.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2894,7 +2894,7 @@ dependencies = [
 
 [[package]]
 name = "pidge-mcp"
-version = "3.7.0"
+version = "3.8.0"
 dependencies = [
  "ailloy",
  "anyhow",
@@ -2937,7 +2937,7 @@ dependencies = [
 
 [[package]]
 name = "pidge-store"
-version = "3.7.0"
+version = "3.8.0"
 dependencies = [
  "chrono",
  "pidge-core",
