@@ -2632,6 +2632,27 @@ mod questions {
     }
 
     #[tokio::test]
+    async fn a_drawn_card_shows_in_the_log() {
+        let (user, host) = setup_logged().await;
+        let server = crate::mcp::PidgeServer::new(Source(user.clone()));
+        server
+            .read_resource(
+                rmcp::model::ReadResourceRequestParams::new(crate::cards::URI),
+                cards(),
+            )
+            .await
+            .unwrap();
+        user.drain().await;
+        let lines = logged(&host);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l["kind"] == "read" && l["uri"] == crate::cards::URI),
+            "{lines:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn what_was_pressed_in_a_card_is_told_to_the_agent() {
         let (user, fake) = setup().await;
         let server = crate::mcp::PidgeServer::new(Source(user.clone()));

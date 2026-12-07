@@ -728,6 +728,13 @@ impl<S: UserSource> ServerHandler for PidgeServer<S> {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
         if request.uri == cards::URI {
+            // The host fetches the view to draw a card: whether cards are
+            // drawn at all, not only offered, shows in the log.
+            if let Ok(user) = self.source.user(&context).await {
+                let client = caller(self.source.as_ref(), &context);
+                user.record(crate::activity::read_line(client.as_ref(), &request.uri))
+                    .await;
+            }
             let Value::Object(meta) = serde_json::json!({
                 "ui": { "prefersBorder": true, "csp": {} },
             }) else {

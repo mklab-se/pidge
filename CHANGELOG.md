@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- The activity log records when an app fetches the card view, so it shows whether cards are
+  actually drawn and not only offered.
+
 ## [3.9.0] - 2026-12-07
 
 ### Changed
