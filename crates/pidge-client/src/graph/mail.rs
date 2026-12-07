@@ -1035,26 +1035,7 @@ pub async fn send_mail(
 /// `createReply` + PATCH dance (see `prepend_html_to_draft`), and this helper
 /// is the text→HTML conversion that feeds it.
 fn text_to_html(text: &str) -> String {
-    fn escape(s: &str) -> String {
-        s.replace('&', "&amp;")
-            .replace('<', "&lt;")
-            .replace('>', "&gt;")
-            .replace('"', "&quot;")
-    }
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    normalized
-        .split("\n\n")
-        .filter(|p| !p.trim().is_empty())
-        .map(|paragraph| {
-            let lines: Vec<String> = paragraph
-                .trim_matches('\n')
-                .split('\n')
-                .map(escape)
-                .collect();
-            format!("<p>{}</p>", lines.join("<br>"))
-        })
-        .collect::<Vec<_>>()
-        .join("")
+    pidge_core::compose::to_html(text)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1505,8 +1486,8 @@ impl Outgoing {
         serde_json::json!({
             "subject": self.subject,
             "body": {
-                "contentType": "Text",
-                "content": self.body_text,
+                "contentType": "HTML",
+                "content": pidge_core::compose::to_html(&self.body_text),
             },
             "toRecipients": addresses(&self.to),
             "ccRecipients": addresses(&self.cc),
@@ -2004,7 +1985,7 @@ mod tests {
                 "saveToSentItems": true,
                 "message": {
                     "subject": "Hello",
-                    "body": { "contentType": "Text", "content": "Hi there" },
+                    "body": { "contentType": "HTML", "content": pidge_core::compose::to_html("Hi there") },
                     "toRecipients": [{ "emailAddress": { "address": "alice@example.com" } }]
                 }
             })))
@@ -2116,8 +2097,8 @@ mod tests {
     #[test]
     fn text_to_html_escapes_and_breaks_paragraphs() {
         let out = text_to_html("Hej Edward,\n\nLine 1\nLine 2\n\n<script>x</script>");
-        assert!(out.contains("<p>Hej Edward,</p>"));
-        assert!(out.contains("<p>Line 1<br>Line 2</p>"));
+        assert!(out.contains(">Hej Edward,</p>"));
+        assert!(out.contains(">Line 1<br>Line 2</p>"));
         assert!(out.contains("&lt;script&gt;x&lt;/script&gt;"));
         assert!(!out.contains("<script>"));
     }
@@ -2125,8 +2106,8 @@ mod tests {
     #[test]
     fn text_to_html_normalizes_crlf() {
         let out = text_to_html("A\r\nB\r\n\r\nC");
-        assert!(out.contains("<p>A<br>B</p>"));
-        assert!(out.contains("<p>C</p>"));
+        assert!(out.contains(">A<br>B</p>"));
+        assert!(out.contains(">C</p>"));
     }
 
     #[test]

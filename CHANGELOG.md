@@ -2,6 +2,27 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- **Outgoing mail looks like mail.** What an agent writes is laid out as a clean e-mail: paragraphs
+  with space between them, real lists from `- ` and `1. ` lines, `**bold**`, links, in the font
+  Outlook writes with, every style inline. Before, a reply from a Microsoft mailbox lost the space
+  between its paragraphs (Outlook's reply style sheet takes it away) and lists were lines with
+  dashes. New mail from Microsoft mailboxes is HTML too, and Gmail mail gets an HTML part next to
+  the text part, with the quoted message as a quote. The words are never changed.
+- **Sending waits seconds, not minutes.** The hold that lets the user stop a mail is 5 s for a short
+  reply to someone they know, 8 s normally and 15 s for a first mail to an address, a forward or
+  files (was 10 s, 30 s and 2 min). Mail that needs the user's own yes still waits for it.
+
+### Added
+
+- A draft whose text is one block, or has a paragraph that goes on and on, says so in the answer,
+  so the agent can lay it out before the user approves it.
+- The instructions and skills say how to lay out a mail: greeting, short paragraphs, `- ` lists for
+  several points, no headings or emoji unless the user writes so.
+
 ## [3.6.0] - 2026-12-04
 
 ### Added

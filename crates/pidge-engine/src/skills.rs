@@ -90,7 +90,10 @@ const MAIL: &str = r#"# Finding, reading and writing mail
 
 1. `mail_draft` (kind new, reply, reply_all or forward). Write as the user writes, in the language of
    the conversation, short. A name is enough for someone they mail with; if pidge answers that a name
-   could be several people, ask which. Files from other mail go along with `attach=["m12"]`
+   could be several people, ask which. Lay it out as the e-mail should read: a greeting, short
+   paragraphs with a blank line between them, `- ` lists for several points or questions, the
+   closing on its own lines, `**bold**` only for what must not be missed; no headings or emoji
+   unless the user writes so. pidge makes a clean e-mail of it without changing a word. Files from other mail go along with `attach=["m12"]`
    (`"m12: avtal"` for only those whose name has the word): a signed agreement, a receipt, a
    document the user got. Never go to the mail service in a browser for that.
 2. Show the text. When the user changes something, revise the same draft (`draft=d4`).

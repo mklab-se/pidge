@@ -1,7 +1,7 @@
 //! The outbox: sending with a hold instead of a question.
 //!
 //! `mail_send` assesses the draft (who it goes to, what it contains), holds
-//! it for 10 s to 2 min depending on risk, or keeps it until the user
+//! it for 5 to 15 s depending on risk, or keeps it until the user
 //! approves when it looks sensitive. Anything due is sent by [`tick`], which
 //! runs before every operation, on a timer in the servers, and in a detached
 //! `pidge outbox run` process for the CLI.
@@ -33,9 +33,9 @@ pub enum Level {
 impl Level {
     pub fn hold(self) -> Option<chrono::Duration> {
         match self {
-            Level::Low => Some(chrono::Duration::seconds(10)),
-            Level::Normal => Some(chrono::Duration::seconds(30)),
-            Level::High => Some(chrono::Duration::seconds(120)),
+            Level::Low => Some(chrono::Duration::seconds(5)),
+            Level::Normal => Some(chrono::Duration::seconds(8)),
+            Level::High => Some(chrono::Duration::seconds(15)),
             Level::Approval => None,
         }
     }

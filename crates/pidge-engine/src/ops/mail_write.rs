@@ -33,7 +33,9 @@ pub struct DraftInput {
     pub bcc: Option<Vec<String>>,
     /// New mail only; replies and forwards keep the original's.
     pub subject: Option<String>,
-    /// Plain text; blank lines separate paragraphs.
+    /// The text as it should read: blank lines between paragraphs, `- ` or
+    /// `1. ` for lists, `**bold**` and `[text](link)` if needed. pidge lays
+    /// it out as a clean e-mail and never changes the words.
     pub body: String,
     /// Send new mail from this mailbox of the user's (replies go out from
     /// the mailbox that received the original).
@@ -207,6 +209,10 @@ async fn run_draft(user: Arc<User>, input: DraftInput) -> OpResult<Output> {
             .map(|r| format!("{} ({})", render::one_line(&r.name), size(r.size)))
             .collect();
         text.push_str(&format!("\nAttached: {}\n", names.join(", ")));
+    }
+    let advice = pidge_core::compose::layout_advice(&input.body);
+    if let Some(a) = &advice {
+        text.push_str(&format!("\nLayout: {a} (revise with draft={handle})\n"));
     }
     if input.send.unwrap_or(false) {
         let sent = queue_send(&user, &handle, SendHow::Hold).await?;

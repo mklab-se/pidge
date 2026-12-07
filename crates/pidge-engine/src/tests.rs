@@ -1369,7 +1369,7 @@ async fn mail_on_its_way_can_be_stopped_and_sensitive_mail_waits() {
         .await
         .unwrap();
     assert_eq!(s.data["status"], "held", "{}", s.text);
-    assert_eq!(s.data["seconds"], 10, "{}", s.text);
+    assert_eq!(s.data["seconds"], 5, "{}", s.text);
     assert!(s.text.starts_with("On its way"), "{}", s.text);
     assert!(!s.text.contains("10 s"), "{}", s.text);
     let c = call(&user, "undo", json!({ "id": s.data["ids"][0] }))
@@ -1437,6 +1437,28 @@ async fn a_draft_carries_files_of_other_mail_and_keeps_them() {
         "{}",
         s.text
     );
+}
+
+#[tokio::test]
+async fn a_draft_in_one_block_says_so_and_a_laid_out_one_does_not() {
+    let (user, _fake) = setup().await;
+    let wall =
+        "Hej Leon, tack för offerten som ser bra ut och jag har några frågor om leveransen. "
+            .repeat(8);
+    let d = call(
+        &user,
+        "mail_draft",
+        json!({ "kind": "new", "to": ["anna@example.se"], "subject": "x", "body": wall }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        d.text.contains("Layout: the text is one block"),
+        "{}",
+        d.text
+    );
+    let ok = call(&user, "mail_draft", json!({ "kind": "new", "to": ["anna@example.se"], "subject": "x", "body": "Hej Leon,\n\nTack!\n\n- En fråga\n- En till\n\nMvh\nKristofer" })).await.unwrap();
+    assert!(!ok.text.contains("Layout:"), "{}", ok.text);
 }
 
 #[tokio::test]

@@ -90,8 +90,8 @@ pidge undo                            # stops it, for a little while
 pidge mail send --action status       # the outbox
 ```
 
-Recipients can be names of people you mail with. Sending is held briefly so you can cancel: about
-10 seconds for a short reply to someone you know, longer for a first mail to an address, a forward
+Recipients can be names of people you mail with. Sending is held a few seconds so you can cancel: 5
+seconds for a short reply to someone you know, up to 15 for a first mail to an address, a forward
 or attachments. Mail that looks sensitive (identity or card numbers, passwords, many recipients)
 waits until you approve it with `--action approve`. A short-lived CLI hands held mail to a small
 background `pidge outbox run` process; anything overdue also goes out on the next pidge command.

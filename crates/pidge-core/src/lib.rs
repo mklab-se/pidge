@@ -6,6 +6,7 @@
 
 mod account;
 pub mod availability;
+pub mod compose;
 mod config;
 mod error;
 mod event;

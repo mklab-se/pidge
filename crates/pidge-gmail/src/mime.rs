@@ -8,6 +8,7 @@ use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address;
 use mail_builder::headers::message_id::MessageId;
 use mail_parser::{MessageParser, PartKind, TextList};
+use pidge_core::compose;
 use pidge_core::provider::{DraftKind, DraftSpec, ProviderError, ProviderResult};
 use pidge_core::{BodyContentType, FlagStatus, FullMessage, MessageFrom};
 
@@ -254,9 +255,16 @@ pub(crate) fn build_draft(
     let mut to: Vec<MessageFrom> = Vec::new();
     let mut cc: Vec<MessageFrom> = Vec::new();
     let mut bcc: Vec<MessageFrom> = Vec::new();
-    let body = spec.body.trim_end().to_string();
-    let (subject, body_text, thread_id) = match &spec.kind {
-        DraftKind::New => (spec.subject.clone().unwrap_or_default(), body.clone(), None),
+    let own = spec.body.trim_end().to_string();
+    let plain = compose::to_plain(&own);
+    let html = compose::to_html(&own);
+    let (subject, body_text, body_html, thread_id) = match &spec.kind {
+        DraftKind::New => (
+            spec.subject.clone().unwrap_or_default(),
+            plain.clone(),
+            html.clone(),
+            None,
+        ),
         DraftKind::Reply { .. } | DraftKind::ReplyAll { .. } => {
             let o = need_orig()?;
             let from_me = o.from.iter().any(|a| a.address.eq_ignore_ascii_case(me));
@@ -288,8 +296,18 @@ pub(crate) fn build_draft(
                 Some(d) => format!("On {d}, {who} wrote:"),
                 None => format!("{who} wrote:"),
             };
-            let text = format!("{body}\n\n{intro}\n{}\n", quote(&o.text));
-            (reply_subject(&o.subject), text, Some(o.thread_id.clone()))
+            let text = format!("{plain}\n\n{intro}\n{}\n", quote(&o.text));
+            let html = format!(
+                "{html}<br>{}<blockquote style=\"margin:0 0 0 6px;border-left:2px solid #cccccc;padding-left:10px;color:#555555\">{}</blockquote>",
+                compose::verbatim_html(&intro),
+                compose::verbatim_html(&o.text)
+            );
+            (
+                reply_subject(&o.subject),
+                text,
+                html,
+                Some(o.thread_id.clone()),
+            )
         }
         DraftKind::Forward { .. } => {
             let o = need_orig()?;
@@ -305,8 +323,18 @@ pub(crate) fn build_draft(
             if !o.cc.is_empty() {
                 header.push_str(&format!("Cc: {}\n", display_list(&o.cc)));
             }
-            let text = format!("{body}\n\n{header}\n{}\n", o.text.trim_end());
-            (forward_subject(&o.subject), text, Some(o.thread_id.clone()))
+            let text = format!("{plain}\n\n{header}\n{}\n", o.text.trim_end());
+            let html = format!(
+                "{html}<br>{}<br>{}",
+                compose::verbatim_html(&header),
+                compose::verbatim_html(&o.text)
+            );
+            (
+                forward_subject(&o.subject),
+                text,
+                html,
+                Some(o.thread_id.clone()),
+            )
         }
     };
     push_unique(&mut to, &spec.to, "");
@@ -326,7 +354,8 @@ pub(crate) fn build_draft(
     let mut b = MessageBuilder::new()
         .from(Address::new_address(None::<String>, me.to_string()))
         .subject(subject.clone())
-        .text_body(body_text.clone());
+        .text_body(body_text.clone())
+        .html_body(body_html);
     if !to.is_empty() {
         b = b.to(to_builder_list(&to));
     }
@@ -514,5 +543,22 @@ mod tests {
         let parsed = parse_draft(&encode_b64url(d.raw.as_bytes())).unwrap();
         assert!(parsed.has_attachments);
         assert_eq!(parsed.body_text.trim(), "Sure.");
+    }
+
+    #[test]
+    fn a_draft_has_a_clean_html_part_and_a_text_part() {
+        let mut s = spec(DraftKind::New);
+        s.subject = Some("Frågor".into());
+        s.body = "Hej,\n\nNågra frågor:\n- **Leverans**: när?\n- Pris\n\nMvh\nK".into();
+        let d = build_draft("me@example.com", &s, None).unwrap();
+        let msg = mail_parser::MessageParser::default()
+            .parse(d.raw.as_bytes())
+            .unwrap();
+        let html = msg.body_html(0).unwrap();
+        assert!(html.contains("<ul style="), "{html}");
+        assert!(html.contains("<strong>Leverans</strong>"), "{html}");
+        let text = msg.body_text(0).unwrap();
+        assert!(text.contains("- Leverans: när?"), "{text}");
+        assert!(!text.contains("**"), "{text}");
     }
 }
