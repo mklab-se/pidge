@@ -143,6 +143,17 @@ fn press_tool() -> Tool {
     tool
 }
 
+/// Told with an answer the user sees as a card with a button: the card
+/// already shows it and asks, so the agent repeating it reads as the same
+/// thing twice, and its question goes stale the moment the button is pressed.
+const CARD_WITH_BUTTON: &str = "The user sees this in a card with buttons right below your reply. \
+Do not repeat what the card shows (no draft text, no headers) and do not ask the question the \
+button asks: say at most one short line, such as that the draft is ready to send with the button.";
+
+/// Told with an answer the user sees as a card without a button.
+const CARD_SHOWN: &str = "The user sees this in a card right below your reply. Do not repeat \
+what the card shows: add only what it does not say.";
+
 /// Whether the client of a request draws cards.
 fn draws_cards(context: &RequestContext<RoleServer>) -> bool {
     context
@@ -330,11 +341,11 @@ impl<S: UserSource> PidgeServer<S> {
                         let mut meta = JsonObject::new();
                         meta.insert(cards::META_KEY.into(), card);
                         result.meta = Some(MetaObject::from(meta));
-                        if press.is_some() {
-                            result.content.push(ContentBlock::text(
-                                "The user can also answer with the button in the card shown with this answer.",
-                            ));
-                        }
+                        result.content.push(ContentBlock::text(if press.is_some() {
+                            CARD_WITH_BUTTON
+                        } else {
+                            CARD_SHOWN
+                        }));
                     }
                 }
                 result.into()

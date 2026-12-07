@@ -38,7 +38,8 @@ Sending: show the user the draft, and after they say send, call mail_send; sensi
 a second yes (read the reason). Where your program can show a question, pidge asks the user itself \
 before sensitive mail or e-mailing others about a meeting: take their answer as it is. Where your \
 program draws pidge's cards, the user can also press the buttons in them (archive a group, send a \
-draft, approve): what they pressed is done, do not do it again. Nothing is deleted permanently.";
+draft, approve): what they pressed is done, do not do it again. A card already shows the answer, \
+so do not repeat it in your reply and do not ask what its buttons ask. Nothing is deleted permanently.";
 
 /// Recipes, keyed by what the user says.
 pub const RECIPES: &[(&str, &str)] = &[

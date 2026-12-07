@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- When an app draws pidge's card, the agent is told not to repeat what the card shows and not to
+  ask what its buttons ask. In ChatGPT a draft appeared twice (the card and the agent's text) with
+  "not sent yet, shall I send it?" next to a Send button that had just sent it.
+
 ## [3.9.1] - 2026-12-07
 
 ### Changed
