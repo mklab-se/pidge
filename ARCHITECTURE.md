@@ -114,7 +114,7 @@ flowchart LR
 
   subgraph rg["Azure resource group: pidge"]
     subgraph cae["Container Apps environment cae-pidge (Consumption)"]
-      app["Container App ca-pidge-mcp<br/>1 replica, 0.25 vCPU<br/>pidge-mcp + markitdown<br/>index: /tmp/pidge-index (cache)"]
+      app["Container App ca-pidge-mcp<br/>1 replica, 0.5 vCPU, 1 GiB<br/>pidge-mcp + markitdown<br/>index: /tmp/pidge-index (cache)"]
     end
     cert["Managed certificate<br/>pidge.mklab.se"]
     mi["Managed identity<br/>id-pidge-mcp"]

@@ -60,7 +60,11 @@ pub const RECIPES: &[(&str, &str)] = &[
     ),
     (
         "Where are my parcels?",
-        "mail_find kind=delivery since=30d.",
+        "mail_find kind=delivery since=30d: one line per parcel with carrier, number, expected day and tracking link. That is the whole answer: no other search, no reading the mails.",
+    ),
+    (
+        "Find the invoice from X / My receipts this year / What did I pay for Y?",
+        "ONE mail_find kind=receipt from=X (text=Y, since=...) folder=any everywhere=true: it searches the whole mailbox, old mail too, and lists below what the same search found that pidge sorted otherwise, so no second search. Then mail_attachment for the PDF (read once, kept) or mail_read.",
     ),
     (
         "Delete all ads / Archive all receipts",

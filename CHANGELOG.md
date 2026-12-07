@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- **Receipts and invoices are found in old mail too.** `mail_find kind=receipt` (and any `kind=` or
+  `category=`) only looked in pidge's index of recent mail, and ignored `everywhere=true`: a bill
+  from last year was not found however the agent asked. Now the mail service is searched for the
+  sender, the words or (receipts alone) receipt words, and what it finds is sorted before it
+  counts. Below the receipts the answer lists what the same search found that pidge sorted
+  otherwise, so a bill taken for a notice is there without a second search.
+- More bills are recognised: renewals ("har förnyats", "has been renewed"), payment notices
+  (betalningsavi, inbetalningskort, autogiro, premieavi, "din betalning", "your payment"), and a
+  machine sending a file whose text says invoice or kvitto. Mail already in the index is sorted
+  again (what rules, the user's AI and the agent decided stays).
+- Parcels: an order with no news for 10 days, or a parcel whose expected day is two days past
+  without news, is under "most likely here" instead of "on its way". Restaurant orders, tickets
+  and bookings are no longer parcels.
+
+### Changed
+
+- **Attachments are converted once.** A PDF or document read once is kept as text for 30 days:
+  reading it again is instant instead of 5 to 30 seconds.
+- Hosted: the server has twice the processor and memory (0.5 vCPU, 1 GiB), conversions may take 45 s
+  (was 30 s), and download links are valid 60 minutes (was 15).
+- `mail_find everywhere=true` waits up to 12 s for the mail service (was 4 s), so one call is enough.
+- A `mail_find` for everything since a time says that `overview` answers it in one call, with what
+  waits for the user. The instructions have a recipe for finding receipts and invoices.
+
 ## [3.7.0] - 2026-12-07
 
 ### Changed

@@ -16,7 +16,7 @@ use crate::users::user_hash_long;
 pub const ACCESS_TOKEN_TTL: Duration = Duration::hours(1);
 pub const REFRESH_TOKEN_TTL: Duration = Duration::days(30);
 pub const AUTH_CODE_TTL: Duration = Duration::minutes(2);
-pub const DOWNLOAD_TTL: Duration = Duration::minutes(15);
+pub const DOWNLOAD_TTL: Duration = Duration::minutes(60);
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ClientClaims {
@@ -436,7 +436,7 @@ mod tests {
     }
 
     #[test]
-    fn download_round_trip_carries_the_attachment_and_a_15_minute_expiry() {
+    fn download_round_trip_carries_the_attachment_and_an_hour_expiry() {
         let s = signer();
         let token = s
             .issue_download(
@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(c.content_type, "application/pdf");
         assert_eq!(c.r#gen, 4);
         let ttl = c.exp - Utc::now().timestamp();
-        assert!((14 * 60..=15 * 60).contains(&ttl), "{ttl}");
+        assert!((59 * 60..=60 * 60).contains(&ttl), "{ttl}");
     }
 
     #[test]

@@ -38,6 +38,8 @@ struct Fake {
     gets: Mutex<usize>,
     /// The names of the files each draft was written with, in order.
     draft_files: Mutex<Vec<Vec<String>>>,
+    /// Attachments fetched from the mailbox.
+    attachment_reads: Mutex<usize>,
 }
 
 pub(crate) const ME: &str = "me@example.se";
@@ -294,6 +296,7 @@ impl Provider for Fake {
         ])
     }
     async fn attachment_bytes(&self, _id: &str, a: &str) -> ProviderResult<Vec<u8>> {
+        *self.attachment_reads.lock().unwrap() += 1;
         Ok(a.as_bytes().to_vec())
     }
     async fn create_draft(&self, spec: &DraftSpec) -> ProviderResult<Draft> {
@@ -494,6 +497,14 @@ impl Host for TestHost {
     }
     async fn one_click_unsubscribe(&self, _url: &str) -> Result<(), String> {
         Ok(())
+    }
+    async fn convert_document(
+        &self,
+        name: &str,
+        _content_type: &str,
+        _bytes: Vec<u8>,
+    ) -> Option<Result<String, String>> {
+        Some(Ok(format!("Text of {name}: 948 kr")))
     }
 }
 
@@ -1342,6 +1353,104 @@ async fn a_search_hit_the_index_does_not_know_is_not_shown_as_new_mail() {
         .unwrap();
     assert!(out.text.contains("found."), "{}", out.text);
     assert!(user.store.get(ME, "ghost").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn receipts_are_found_in_old_mail_and_what_else_the_search_found_is_listed() {
+    let (user, fake) = setup().await;
+    call(&user, "mail_find", json!({})).await.unwrap();
+    // A year old, before the index: only the mail service has them.
+    let mut renewed = mail(
+        "gd1",
+        "donotreply@godaddy.com",
+        "Beställningsnummer 3948749937 har förnyats! Kvittoinformation inuti",
+        BulkHint::Other,
+        false,
+        24 * 380,
+    );
+    renewed.folder = Folder::Archive;
+    let mut warning = mail(
+        "gd2",
+        "donotreply@godaddy.com",
+        "Förvarning om förnyelse: granska din kommande automatiska förnyelse",
+        BulkHint::Other,
+        false,
+        24 * 390,
+    );
+    warning.folder = Folder::Archive;
+    *fake.found.lock().unwrap() = vec![renewed, warning];
+    let out = call(
+        &user,
+        "mail_find",
+        json!({ "kind": "receipt", "from": "GoDaddy", "folder": "any", "everywhere": true }),
+    )
+    .await
+    .unwrap();
+    let (gd1, gd2) = (handle_of(&user, "gd1"), handle_of(&user, "gd2"));
+    let (listed, also) = out.text.split_once("Also found").expect(&out.text);
+    let starts = |text: &str, h: &str| text.lines().any(|l| l.starts_with(&format!("{h} ")));
+    assert!(
+        starts(listed, &gd1) && !starts(listed, &gd2),
+        "{}",
+        out.text
+    );
+    assert!(starts(also, &gd2), "{}", out.text);
+    assert_eq!(out.data["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn receipts_alone_are_looked_for_with_receipt_words_everywhere() {
+    let (user, fake) = setup().await;
+    call(&user, "mail_find", json!({})).await.unwrap();
+    let mut old = mail(
+        "inv1",
+        "billing@example.com",
+        "Invoice 2025-118",
+        BulkHint::Other,
+        false,
+        24 * 300,
+    );
+    old.folder = Folder::Archive;
+    *fake.found.lock().unwrap() = vec![old];
+    let out = call(
+        &user,
+        "mail_find",
+        json!({ "kind": "receipt", "folder": "any", "everywhere": true }),
+    )
+    .await
+    .unwrap();
+    assert!(out.text.contains(&handle_of(&user, "inv1")), "{}", out.text);
+}
+
+#[tokio::test]
+async fn an_attachment_is_converted_once() {
+    let (user, fake) = setup().await;
+    call(&user, "mail_find", json!({})).await.unwrap();
+    let h = handle_of(&user, "a1");
+    for _ in 0..3 {
+        let out = call(
+            &user,
+            "mail_attachment",
+            json!({ "id": h, "name": "Avtal" }),
+        )
+        .await
+        .unwrap();
+        assert!(
+            out.text.contains("Text of Avtal signerat.pdf: 948 kr"),
+            "{}",
+            out.text
+        );
+    }
+    assert_eq!(*fake.attachment_reads.lock().unwrap(), 1);
+    // Saving still fetches the file itself.
+    call(
+        &user,
+        "mail_attachment",
+        json!({ "id": h, "name": "Avtal", "mode": "save" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(*fake.attachment_reads.lock().unwrap(), 2);
 }
 
 #[tokio::test]

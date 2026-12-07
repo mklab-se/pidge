@@ -1085,6 +1085,18 @@ impl Store {
         Ok(())
     }
 
+    /// Forget what the signals alone decided (the signals changed): rules,
+    /// the user's AI and the harness keep theirs. Returns how many.
+    pub fn reset_signal_classifications(&self) -> StoreResult<usize> {
+        Ok(self.conn().execute(
+            "UPDATE messages SET classified_at = NULL \
+             WHERE classified_at IS NOT NULL \
+             AND (kind_source IS NULL OR kind_source = 'signal') \
+             AND (category_source IS NULL OR category_source NOT IN ('ai', 'harness'))",
+            [],
+        )?)
+    }
+
     /// Reflect a change in the index at once, before the provider has done
     /// it. With `seq` (the instruction it belongs to) it also stays visible
     /// through syncs until the instruction is finished. Returns what undo

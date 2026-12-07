@@ -439,7 +439,7 @@ permanently) and a recipe per common request.
 - **Download cap.** 60 downloads per hour per user.
 - **Attachment limits.** Documents over 25 MB are not converted. Images are
   not returned inline; `mode=save` gets them.
-- **Download links** are valid 15 minutes. They name the user and mailbox only
+- **Download links** are valid 60 minutes. They name the user and mailbox only
   by hash, and every refusal is a plain 404. The download goes through the
   user's engine, so it works for Microsoft and Gmail mailboxes alike, and
   only for a mailbox the user still owns.
@@ -516,7 +516,7 @@ and trusted senders (as VIPs) are carried over from the user record.
 subprocess. The image is built on `python:3.13-slim-bookworm` with
 `markitdown[pdf,docx,xlsx,pptx]` pinned in the `Dockerfile`, so the container
 needs no other runtime. The child gets a scrubbed environment, a throwaway
-work directory, a 30 s timeout, a 4 GB address-space limit and a 2 MB output
+work directory, a 45 s timeout, a 4 GB address-space limit and a 2 MB output
 cap. At most 2 conversions run at once.
 
 Check conversion without starting the server or any other configuration:

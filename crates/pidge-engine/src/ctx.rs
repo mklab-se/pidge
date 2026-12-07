@@ -246,6 +246,17 @@ impl User {
             let _ = self.store.start_handles_at(base);
         }
         let _ = self.store.housekeeping();
+        let signals = crate::kinds::SIGNALS_VERSION;
+        if self
+            .store
+            .get_doc::<u32>("signals", "version")
+            .ok()
+            .flatten()
+            != Some(signals)
+        {
+            let _ = self.store.reset_signal_classifications();
+            let _ = self.store.put_doc("signals", "version", &signals, None);
+        }
         let _ = self
             .store
             .abandon_stuck(Utc::now() - chrono::Duration::minutes(10));

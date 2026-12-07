@@ -328,19 +328,55 @@ const ORDER_WORDS: &[&str] = &[
     "your order is confirmed",
 ];
 
-/// Does this mail confirm an order (not an invoice, not a shipment)?
+/// Orders that never become a parcel: food, tables, tickets, trips.
+const NOT_SHIPPED: &[&str] = &[
+    "qopla",
+    "foodora",
+    "wolt",
+    "ubereats",
+    "uber eats",
+    "bolt food",
+    "restaurang",
+    "restaurant",
+    "pizzeria",
+    "takeaway",
+    "take away",
+    "avhämtning",
+    "bordsbokning",
+    "biljett",
+    "ticket",
+    "e-ticket",
+    "bokning",
+    "booking",
+    "reservation",
+    "hotel",
+    "hotell",
+    "flight",
+    "flyg",
+];
+
+/// Does this mail confirm an order (not an invoice, not a shipment, not a
+/// meal or a ticket)?
 pub fn order_confirmation(m: &MailItem) -> bool {
     let subject = m.subject.to_lowercase();
+    let from = format!("{} {}", m.from.name, m.from.address).to_lowercase();
     has(&subject, ORDER_WORDS)
         && !has(
             &subject,
             &["faktura", "invoice", "fri frakt", "free shipping"],
         )
+        && !has(&subject, NOT_SHIPPED)
+        && !has(&from, NOT_SHIPPED)
         && status(m).is_none()
 }
 
 /// After this many days without news a parcel has usually come.
 pub const QUIET_DAYS: i64 = 14;
+/// An order without news of its parcel for this long has come, or never will.
+pub const ORDER_QUIET_DAYS: i64 = 10;
+/// Days past the expected delivery after which a parcel without news has
+/// most likely come.
+pub const PAST_EXPECTED_DAYS: i64 = 2;
 
 /// A tracking link without what only tracks the reader (utm_, WT., ...):
 /// what is left identifies the parcel. Long links are cut to their address.
@@ -523,6 +559,22 @@ pub(crate) mod tests {
 
     fn at(from: &str, subject: &str) -> Option<Status> {
         status(&mail("1", from, subject, BulkHint::Focused, false, 1))
+    }
+
+    #[test]
+    fn meals_and_tickets_are_no_parcels_on_their_way() {
+        let order = |from: &str, subject: &str| {
+            order_confirmation(&mail("1", from, subject, BulkHint::Focused, false, 1))
+        };
+        assert!(order("order@shop.example", "Orderbekräftelse #10442"));
+        assert!(!order(
+            "noreply@qopla.com",
+            "qopla - Orderbekräftelse Il Ponte Cugino Italiano"
+        ));
+        assert!(!order(
+            "info@example.com",
+            "Tack för din beställning: biljett"
+        ));
     }
 
     #[test]

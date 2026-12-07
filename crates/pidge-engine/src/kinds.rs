@@ -118,13 +118,31 @@ const RECEIPT_WORDS: &[&str] = &[
     "thank you for your purchase",
     "thank you for your order",
     "tack för din beställning",
+    "beställningsbekräftelse",
+    "betalningsavi",
+    "inbetalningskort",
+    "autogiro",
+    "premieavi",
+    "din betalning",
+    "your payment",
+    "payment successful",
+    "betalning genomförd",
+    "betalningen är genomförd",
+    "har förnyats",
+    "has been renewed",
+    "subscription renewed",
+    "renewal confirmation",
+    "debitering",
 ];
+
+/// Raise when the signals change: what they decided before is decided
+/// again (what rules, the user's AI and the harness said stays).
+pub const SIGNALS_VERSION: u32 = 2;
 
 const RECEIPT_SENDERS: &[&str] = &[
     "klarna.",
     "paypal.",
     "stripe.com",
-    "billing",
     "invoice",
     "faktura",
     "receipts",
@@ -342,6 +360,8 @@ pub fn signal_kind(m: &MailItem, knows_sender: bool) -> Option<Kind> {
     }
     if has_any(&subject, RECEIPT_WORDS)
         || (RECEIPT_SENDERS.iter().any(|s| from.contains(s)) && has_any(&text, RECEIPT_WORDS))
+        // A machine sending a file and saying "invoice": the file is the bill.
+        || (automated && m.has_attachments && has_any(&preview, RECEIPT_WORDS))
     {
         return Some(Kind::Receipt);
     }
@@ -441,6 +461,38 @@ mod tests {
             ),
             Some(Kind::Receipt)
         );
+    }
+
+    #[test]
+    fn bills_renewals_and_payments_are_receipts() {
+        for subject in [
+            "Beställningsnummer 3948749937 har förnyats! Kvittoinformation inuti",
+            "Förnyelsekvitto för beställningsnr 7047497678",
+            "Betalningsavi december",
+            "Your payment to Example Ltd",
+            "Din betalning är mottagen",
+            "Your subscription renewed",
+        ] {
+            assert_eq!(
+                signal_kind(&m("donotreply@example.com", subject, None, false), false),
+                Some(Kind::Receipt),
+                "{subject}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_machine_sending_a_bill_as_a_file_sends_a_receipt() {
+        let mut mail = m(
+            "noreply@forsakring.example",
+            "Dokument från oss",
+            None,
+            false,
+        );
+        mail.preview = "Här kommer din faktura för perioden".into();
+        assert_ne!(signal_kind(&mail, false), Some(Kind::Receipt));
+        mail.has_attachments = true;
+        assert_eq!(signal_kind(&mail, false), Some(Kind::Receipt));
     }
 
     #[test]

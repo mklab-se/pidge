@@ -28,7 +28,7 @@ const MAX_OUTPUT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_CHILD_MEMORY: libc::rlim_t = 4 * 1024 * 1024 * 1024;
 
 /// How long one conversion may run.
-pub const CONVERT_TIMEOUT: Duration = Duration::from_secs(30);
+pub const CONVERT_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Each conversion's work directory is `<TEMP_PREFIX><random>` under the
 /// system temp dir.

@@ -648,7 +648,7 @@ impl Host for HostedHost {
             .issue_download(&self.signin, generation, account, message_id, attachment)
             .map_err(|_| OpError::internal("could not create a download link"))?;
         Ok(format!(
-            "Download {} ({} KB): {}/dl/{token}  (valid 15 minutes; give the user the link)",
+            "Download {} ({} KB): {}/dl/{token}  (valid 60 minutes; give the user the link)",
             pidge_engine::render::inline(&attachment.name),
             attachment.size_bytes.div_ceil(1024),
             state.config.base_url()

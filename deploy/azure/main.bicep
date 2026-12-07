@@ -327,8 +327,8 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (!empty(image)) {
           name: 'pidge-mcp'
           image: image
           resources: {
-            cpu: json('0.25')
-            memory: '0.5Gi'
+            cpu: json('0.5')
+            memory: '1Gi'
           }
           env: concat([
             { name: 'PORT', value: string(appPort) }

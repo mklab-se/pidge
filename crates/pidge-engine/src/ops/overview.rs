@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::classify::ASKS;
 use crate::ctx::User;
-use crate::delivery::{QUIET_DAYS, Status};
+use crate::delivery::{ORDER_QUIET_DAYS, QUIET_DAYS, Status};
 use crate::error::OpResult;
 use crate::ops::{item_json, item_line};
 use crate::registry::{Meta, OpDef, Output, op};
@@ -193,6 +193,7 @@ async fn run(user: Arc<User>, input: OverviewInput) -> OpResult<Output> {
     let orders: Vec<&Stored> = recent
         .iter()
         .filter(|o| crate::delivery::order_confirmation(&o.item))
+        .filter(|o| o.item.received_at >= now - Duration::days(ORDER_QUIET_DAYS))
         .filter(|o| {
             let shop = domain(o);
             !parcels.iter().any(|p| {

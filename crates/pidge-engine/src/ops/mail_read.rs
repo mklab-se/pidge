@@ -163,7 +163,8 @@ pub fn find() -> OpDef {
             summary: "Find mail: by words, sender, time, kind, category, importance; parcels",
             description: "E-mail: look for something in particular, across all the user's mailboxes and \
 folders, newest first: \"the mail from Anna about the contract\" (from=Anna text=contract), \"my \
-receipts this month\" (kind=receipt since=this_month), \"where are my parcels?\" (kind=delivery: one \
+receipts this month\" (kind=receipt since=this_month; with everywhere=true and from= or text= \
+also old mail, and what else the search found), \"where are my parcels?\" (kind=delivery: one \
 line per parcel), \"what's coming up?\" (happening=true). One call with alternatives beats several: \
 text=\"invoice OR faktura\", from=\"npm, GitHub\". Not for what's new or what's in the inbox: that is \
 mail_inbox. Each item has a short id (m12) for mail_read, mail_act and mail_draft. Subjects and \
@@ -193,18 +194,27 @@ async fn run_find(user: Arc<User>, input: FindInput) -> OpResult<Output> {
     let window_start = now - Duration::days(prefs.window_days());
     let reaches_back = filter.before.is_some_and(|b| b <= window_start)
         || filter.since.is_some_and(|s| s < window_start);
-    let searchable = sel.text.is_some() || sel.from.is_some();
+    let wide = input.everywhere.unwrap_or(false);
+    // A kind or category is pidge's own: the mail service is asked for the
+    // words, the sender or (receipts) receipt words, and what it finds is
+    // sorted before it counts.
+    let classed = !filter.kinds.is_empty() || sel.category.is_some();
+    let kind_words = (sel.text.is_none() && sel.from.is_none())
+        .then(|| kind_search_words(&filter.kinds))
+        .flatten();
+    let searchable = sel.text.is_some() || sel.from.is_some() || kind_words.is_some();
     let mut searched = false;
     // A mailbox still on its first load: what the index has so far may be
     // little, so the mail service is asked too.
     let loading = !report.loading.is_empty() && found.len() < limit;
-    if (reaches_back
-        || loading
-        || (searchable && (found.len() < FEW || input.everywhere.unwrap_or(false))))
-        && sel.kind.is_none()
-        && sel.category.is_none()
-        && sel.happening.is_none()
-    {
+    let ask_service = if classed {
+        searchable && (reaches_back || wide || found.len() < FEW)
+    } else {
+        reaches_back || loading || (searchable && (found.len() < FEW || wide))
+    };
+    let mut adopted: Vec<(String, String)> = Vec::new();
+    let mut also: Vec<Stored> = Vec::new();
+    if ask_service && sel.happening.is_none() {
         searched = true;
         let some = |list: Vec<String>| -> Vec<Option<String>> {
             if list.is_empty() {
@@ -213,12 +223,14 @@ async fn run_find(user: Arc<User>, input: FindInput) -> OpResult<Output> {
                 list.into_iter().map(Some).take(MAX_ALTERNATIVES).collect()
             }
         };
-        let texts = some(
-            sel.text
+        let texts = some(match &kind_words {
+            Some(words) => words.iter().map(|w| (*w).to_string()).collect(),
+            None => sel
+                .text
                 .as_deref()
                 .map(text_alternatives)
                 .unwrap_or_default(),
-        );
+        });
         let froms = some(
             sel.from
                 .as_deref()
@@ -261,7 +273,12 @@ async fn run_find(user: Arc<User>, input: FindInput) -> OpResult<Output> {
                                     .any(|f| f.item.id == s.item.id && f.item.account == account)
                                 && fits(&filter, &s)
                             {
-                                found.push(s);
+                                if classed {
+                                    // Judged below, once it is sorted.
+                                    adopted.push((account.clone(), id));
+                                } else {
+                                    found.push(s);
+                                }
                             }
                         }
                     }
@@ -273,6 +290,9 @@ async fn run_find(user: Arc<User>, input: FindInput) -> OpResult<Output> {
         let budget = match user.frontend() {
             crate::ctx::Frontend::Cli => SEARCH_BUDGET_CLI,
             _ if crate::registry::patient() => SEARCH_BUDGET_CLI,
+            // Asked to look everywhere: worth waiting for, rather than a
+            // second call.
+            crate::ctx::Frontend::Mcp if wide => SEARCH_BUDGET_WIDE,
             crate::ctx::Frontend::Mcp => SEARCH_BUDGET,
         };
         if let Ok(result) = tokio::time::timeout(budget, collect).await {
@@ -293,7 +313,25 @@ async fn run_find(user: Arc<User>, input: FindInput) -> OpResult<Output> {
             );
         }
         crate::classify::sort_new(&user).await;
+        for (account, id) in adopted.drain(..) {
+            let Some(s) = user.store.get(&account, &id)? else {
+                continue;
+            };
+            if found
+                .iter()
+                .chain(also.iter())
+                .any(|f| f.item.id == s.item.id && f.item.account == s.item.account)
+            {
+                continue;
+            }
+            if class_fits(&filter, &s) {
+                found.extend(post_filter(&sel, vec![s], &own));
+            } else {
+                also.push(s);
+            }
+        }
         found.sort_by_key(|s| std::cmp::Reverse(s.item.received_at));
+        also.sort_by_key(|s| std::cmp::Reverse(s.item.received_at));
     }
     let total = found.len();
     if input.count_only.unwrap_or(false) {
@@ -330,10 +368,83 @@ async fn run_find(user: Arc<User>, input: FindInput) -> OpResult<Output> {
         }
         text.push_str("next: mail_read <id>; mail_act with ids or the same selector acts on them");
     }
+    // "Everything since yesterday" is what overview answers, with more.
+    if sel.since.is_some()
+        && sel.text.is_none()
+        && sel.from.is_none()
+        && sel.kind.is_none()
+        && sel.category.is_none()
+        && sel.happening.is_none()
+    {
+        text.push_str(
+            "\nTip: overview answers \"what's new and what needs the user\" in one call (waiting answers, the calendar, parcels, flagged).",
+        );
+    }
+    // What the search found that pidge sorted otherwise: a bill pidge took
+    // for a notice is here, without another search.
+    also.truncate(if found.len() < FEW {
+        ALSO_MANY
+    } else {
+        ALSO_FEW
+    });
+    if !also.is_empty() {
+        text.push_str(&format!(
+            "\nAlso found by the same search, not sorted as {} ({}):\n",
+            sel.kind
+                .as_deref()
+                .or(sel.category.as_deref())
+                .unwrap_or("asked"),
+            also.len()
+        ));
+        for s in &also {
+            text.push_str(&item_line(&user, s, tz, now, true));
+            text.push('\n');
+        }
+    }
     Ok(Output::new(
         text,
-        json!({ "total": total, "items": found.iter().map(item_json).collect::<Vec<_>>() }),
+        json!({
+            "total": total,
+            "items": found.iter().map(item_json).collect::<Vec<_>>(),
+            "also": also.iter().map(item_json).collect::<Vec<_>>(),
+        }),
     ))
+}
+
+const ALSO_MANY: usize = 15;
+const ALSO_FEW: usize = 5;
+
+/// What the mail service is asked for a kind alone: words of that kind.
+fn kind_search_words(kinds: &[String]) -> Option<&'static [&'static str]> {
+    match kinds {
+        [k] if k == "receipt" => Some(&[
+            "kvitto",
+            "faktura",
+            "receipt",
+            "invoice",
+            "orderbekräftelse",
+            "betalning",
+        ]),
+        _ => None,
+    }
+}
+
+/// Is a message pidge has sorted of the kind and category asked?
+fn class_fits(f: &Filter, s: &Stored) -> bool {
+    (f.kinds.is_empty()
+        || s.class
+            .kind
+            .as_ref()
+            .is_some_and(|k| f.kinds.iter().any(|x| x == k)))
+        && match f.category.as_deref() {
+            None => true,
+            Some(c) if c.eq_ignore_ascii_case(crate::prefs::OTHER) => s.class.category.is_none(),
+            Some(c) => s
+                .class
+                .category
+                .as_deref()
+                .is_some_and(|x| x.eq_ignore_ascii_case(c)),
+        }
 }
 
 /// With fewer matches than this in the index, the mail service is asked too.
@@ -341,6 +452,7 @@ const FEW: usize = 3;
 const MAX_ALTERNATIVES: usize = 6;
 const SEARCH_BUDGET: std::time::Duration = std::time::Duration::from_secs(4);
 const SEARCH_BUDGET_CLI: std::time::Duration = std::time::Duration::from_secs(20);
+const SEARCH_BUDGET_WIDE: std::time::Duration = std::time::Duration::from_secs(12);
 
 /// Does a message the mail service found fit what was asked? (The words may
 /// be deep in its text, so they are not checked again.)
@@ -378,7 +490,7 @@ async fn parcels(
     tz: chrono_tz::Tz,
     now: DateTime<Utc>,
 ) -> Output {
-    use crate::delivery::{Details, Parcel, QUIET_DAYS, Status};
+    use crate::delivery::{Details, ORDER_QUIET_DAYS, Parcel, QUIET_DAYS, Status};
     let mut all = crate::delivery::parcels(found);
     // Orders the shops have confirmed and not yet sent: the first news of a
     // parcel, in the last three weeks.
@@ -506,16 +618,14 @@ async fn parcels(
     for n in notes {
         text.push_str(&format!("Note: {n}\n"));
     }
-    let quiet_since = now - Duration::days(QUIET_DAYS);
-    let quiet =
-        |p: &Parcel<'_>| p.status != Status::Ordered && p.mails[0].item.received_at < quiet_since;
+    let quiet = |p: &Parcel<'_>, d: &Details| quiet_parcel(p, d, now);
     let coming: Vec<_> = merged
         .iter()
-        .filter(|(p, _)| p.status != Status::Delivered && !quiet(p))
+        .filter(|(p, d)| p.status != Status::Delivered && !quiet(p, d))
         .collect();
     let silent: Vec<_> = merged
         .iter()
-        .filter(|(p, _)| p.status != Status::Delivered && quiet(p))
+        .filter(|(p, d)| p.status != Status::Delivered && quiet(p, d))
         .collect();
     let here: Vec<_> = merged
         .iter()
@@ -551,7 +661,7 @@ async fn parcels(
     }
     if !silent.is_empty() {
         text.push_str(&format!(
-            "No news for {QUIET_DAYS} days or more, so most likely here ({}):\n",
+            "No news for {QUIET_DAYS} days (an order: {ORDER_QUIET_DAYS}), or the expected day is past, so most likely here ({}):\n",
             silent.len()
         ));
         for (p, _) in silent.iter().take(15) {
@@ -592,6 +702,28 @@ calendar_act action=create from_message=<id> puts an expected delivery in the ca
             "parcels": merged.iter().map(json_of).collect::<Vec<_>>(),
         }),
     )
+}
+
+/// A parcel not delivered by its mail but most likely here: no news for
+/// long, or its expected day is past without news since.
+fn quiet_parcel(
+    p: &crate::delivery::Parcel<'_>,
+    d: &crate::delivery::Details,
+    now: DateTime<Utc>,
+) -> bool {
+    use crate::delivery::{ORDER_QUIET_DAYS, PAST_EXPECTED_DAYS, QUIET_DAYS, Status};
+    let last = p.mails[0].item.received_at;
+    let days = if p.status == Status::Ordered {
+        ORDER_QUIET_DAYS
+    } else {
+        QUIET_DAYS
+    };
+    let past_expected = p.status != Status::ToCollect
+        && d.expected.as_ref().is_some_and(|w| {
+            let day = w.end.unwrap_or(w.start);
+            day + Duration::days(PAST_EXPECTED_DAYS) < now && last <= day
+        });
+    last < now - Duration::days(days) || past_expected
 }
 
 /// `mail_find` covers every folder unless told otherwise.
@@ -992,8 +1124,29 @@ async fn run_attachment(user: Arc<User>, input: AttachmentInput) -> OpResult<Out
         )
         .with_hint("the user can open it in their mail app"));
     }
+    let saving = input.mode.as_deref() == Some("save") || input.mode.as_deref() == Some("link");
+    // A document converted once is not converted again: receipts and
+    // contracts are read many times, and converting takes seconds.
+    let cache_key = format!("{}|{}|{}", t.account, t.id, att.id);
+    let cached = if saving {
+        None
+    } else {
+        user.store
+            .get_doc::<String>(CONVERTED_DOC, &cache_key)
+            .ok()
+            .flatten()
+    };
+    if let Some(content) = cached {
+        return Ok(attachment_text(
+            &t.handle,
+            &name,
+            &att.name,
+            &content,
+            input.offset,
+        ));
+    }
     let bytes = provider.attachment_bytes(&t.id, &att.id).await?;
-    if input.mode.as_deref() == Some("save") || input.mode.as_deref() == Some("link") {
+    if saving {
         let text = user
             .host
             .deliver_attachment(&t.account, &t.id, att, bytes)
@@ -1024,7 +1177,15 @@ async fn run_attachment(user: Arc<User>, input: AttachmentInput) -> OpResult<Out
             .convert_document(&att.name, &att.content_type, bytes)
             .await
         {
-            Some(Ok(md)) => md,
+            Some(Ok(md)) => {
+                let _ = user.store.put_doc(
+                    CONVERTED_DOC,
+                    &cache_key,
+                    &md,
+                    Some(Utc::now() + Duration::days(CONVERTED_DAYS)),
+                );
+                md
+            }
             Some(Err(e)) => {
                 return Err(OpError::new(
                     crate::error::ErrorKind::Unsupported,
@@ -1044,7 +1205,27 @@ async fn run_attachment(user: Arc<User>, input: AttachmentInput) -> OpResult<Out
             }
         }
     };
-    let offset = input.offset.unwrap_or(0);
+    Ok(attachment_text(
+        &t.handle,
+        &name,
+        &att.name,
+        &content,
+        input.offset,
+    ))
+}
+
+/// Converted documents kept, per message and attachment.
+const CONVERTED_DOC: &str = "converted";
+const CONVERTED_DAYS: i64 = 30;
+
+fn attachment_text(
+    handle: &str,
+    name: &str,
+    raw_name: &str,
+    content: &str,
+    offset: Option<usize>,
+) -> Output {
+    let offset = offset.unwrap_or(0);
     let rest: String = content.chars().skip(offset).collect();
     let total = content.chars().count();
     let shown = render::cap(&rest, ATTACHMENT_CAP);
@@ -1055,16 +1236,14 @@ async fn run_attachment(user: Arc<User>, input: AttachmentInput) -> OpResult<Out
     text.push_str(&render::untrusted(&shown));
     if offset + ATTACHMENT_CAP < total {
         text.push_str(&format!(
-            "\nnext: mail_attachment id={} name=\"{}\" offset={} continues",
-            t.handle,
-            name,
+            "\nnext: mail_attachment id={handle} name=\"{name}\" offset={} continues",
             offset + ATTACHMENT_CAP
         ));
     }
-    Ok(Output::new(
+    Output::new(
         text,
-        json!({ "name": att.name, "total_chars": total, "offset": offset }),
-    ))
+        json!({ "name": raw_name, "total_chars": total, "offset": offset }),
+    )
 }
 
 #[cfg(test)]
