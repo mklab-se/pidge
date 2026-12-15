@@ -24,6 +24,7 @@ pub mod outbox;
 pub mod playbooks;
 pub mod prefs;
 pub mod queue;
+pub mod receipts;
 pub mod registry;
 pub mod render;
 pub mod rules;
