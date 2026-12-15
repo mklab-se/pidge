@@ -76,8 +76,9 @@ receipt's. A receipt that is only a mail comes as a PDF. Suppliers and descripti
 
 /// Without a period or anything to look for.
 const DEFAULT_SINCE: &str = "30d";
-/// An invoice can come some time after the day it is dated.
-const LATE_DAYS: i64 = 14;
+/// An invoice can come well before or after the day it is dated: rent for
+/// December comes in November.
+const AROUND_DAYS: i64 = 35;
 const SEARCH_WORDS: [&str; 6] = [
     "kvitto",
     "faktura",
@@ -86,7 +87,7 @@ const SEARCH_WORDS: [&str; 6] = [
     "orderbekräftelse",
     "order confirmation",
 ];
-const SEARCH_LIMIT: usize = 100;
+const SEARCH_LIMIT: usize = 300;
 /// Most mails looked at in one call.
 const MAX_MAILS: usize = 300;
 /// How long an answer waits for receipts not read before. The rest go on.
@@ -96,7 +97,11 @@ const MODEL_TIME: Duration = Duration::from_secs(60);
 const AT_ONCE: usize = 6;
 const MAIL_CHARS: usize = 15_000;
 const FILE_CHARS: usize = 25_000;
-const MAX_FILES: usize = 8;
+const MAX_FILES: usize = 15;
+/// All that is read of one mail.
+const LETTER_CHARS: usize = 150_000;
+/// A smaller picture is a logo or a signature, not a photo of a receipt.
+const PHOTO_BYTES: u64 = 60 * 1024;
 
 struct Scope {
     since: Option<NaiveDate>,
@@ -132,13 +137,18 @@ async fn run_receipts(user: Arc<User>, input: ReceiptsInput) -> OpResult<Output>
         input.since = Some(DEFAULT_SINCE.into());
     }
 
+    // What to tell first, and what the list may lack.
     let mut notes = Vec::new();
     let (mails, scope) = if ids.is_empty() {
         candidates(&user, &input, text.as_deref(), from, tz, &mut notes).await?
     } else {
         let mut mails = Vec::new();
+        let mut seen = HashSet::new();
         for id in &ids {
             let t = resolve_message(&user, id)?;
+            if !seen.insert((t.account.clone(), t.id.clone())) {
+                continue;
+            }
             match user.store.get(&t.account, &t.id)? {
                 Some(s) => mails.push(s),
                 None => notes.push(format!("{id} is not in the index any more; find it again.")),
@@ -185,10 +195,13 @@ async fn run_receipts(user: Arc<User>, input: ReceiptsInput) -> OpResult<Output>
     }
 
     let purchases = purchases(&mails, &outcome.readings, &scope, tz);
+    // Everything noted so far is something the list may lack.
+    let mut gaps = notes;
+    gaps.extend(not_read(&mails, &outcome));
     if let Some(save) = save {
-        return hand_over(&user, save, &purchases, &mails, &outcome, &scope, &notes).await;
+        return hand_over(&user, save, &purchases, &outcome, &scope, &gaps).await;
     }
-    Ok(answer(&mails, &outcome, &purchases, &scope, &input, &notes))
+    Ok(answer(&purchases, &scope, &input, &gaps))
 }
 
 fn handles(mails: &[Stored]) -> String {
@@ -234,7 +247,12 @@ async fn candidates(
             .map(str::to_lowercase)
             .collect(),
     };
-    filter.before = filter.before.map(|b| b + chrono::Duration::days(LATE_DAYS));
+    // Whatever the mail's day, it is the document's that counts. What is
+    // looked for by name is not bound to a month in the same way.
+    let around = chrono::Duration::days(AROUND_DAYS);
+    let (first, last) = (filter.since, filter.before);
+    filter.since = filter.since.map(|s| s - around);
+    filter.before = filter.before.map(|b| b + around);
 
     let texts: Vec<Option<String>> = match text {
         Some(t) => text_alternatives(t).into_iter().map(Some).collect(),
@@ -290,7 +308,7 @@ async fn candidates(
         };
         if filter.since.is_some_and(|t| s.item.received_at < t)
             || filter.before.is_some_and(|t| s.item.received_at >= t)
-            || !may_be_receipt(&s, hit)
+            || !may_be_receipt(&s, hit, from.is_some())
         {
             continue;
         }
@@ -316,32 +334,43 @@ async fn candidates(
             mails.push(s);
         }
     }
-    mails.sort_by_key(|s| std::cmp::Reverse(s.item.received_at));
+    // Those of the period itself go first, should there be too many.
+    mails.sort_by_key(|s| {
+        let t = s.item.received_at;
+        let inside = first.is_none_or(|f| t >= f) && last.is_none_or(|l| t < l);
+        (!inside, std::cmp::Reverse(t))
+    });
     if mails.len() > MAX_MAILS {
         mails.truncate(MAX_MAILS);
         notes.push(format!(
-            "The list is not complete: only the {MAX_MAILS} newest mails were looked at. Ask for a shorter period."
+            "The list is not complete: only {MAX_MAILS} mails were looked at. Ask for a shorter period."
         ));
     }
     Ok((mails, scope))
 }
 
 /// Worth reading for a receipt. `hit`: the mail service found receipt words,
-/// or what was looked for, somewhere in it.
-fn may_be_receipt(s: &Stored, hit: bool) -> bool {
+/// or what was looked for, somewhere in it. `asked`: the user named its
+/// sender.
+fn may_be_receipt(s: &Stored, hit: bool, asked: bool) -> bool {
     if matches!(s.item.folder, Folder::Sent | Folder::Drafts | Folder::Junk) {
         return false;
     }
-    let kind = s.class.kind.as_deref().and_then(Kind::parse);
-    match kind {
+    match s.class.kind.as_deref().and_then(Kind::parse) {
         Some(Kind::Receipt) => true,
-        Some(Kind::Newsletter | Kind::Promotion | Kind::Social | Kind::Invite) => false,
-        _ => {
-            speaks_of_receipts(&s.item.subject)
-                || speaks_of_receipts(&s.item.preview)
-                || (hit && s.item.has_attachments)
+        Some(Kind::Invite) => false,
+        // Sorted wrong now and then.
+        Some(Kind::Newsletter | Kind::Promotion | Kind::Social) => {
+            asked || speaks_of_receipts(&s.item.subject)
         }
+        _ => asked || hit || looks_like_receipt(s),
     }
+}
+
+fn looks_like_receipt(s: &Stored) -> bool {
+    s.class.kind.as_deref() == Some(Kind::Receipt.as_str())
+        || speaks_of_receipts(&s.item.subject)
+        || speaks_of_receipts(&s.item.preview)
 }
 
 /// What came of reading a set of mails.
@@ -503,6 +532,17 @@ async fn read_one(
         .message(account, id)
         .await
         .map_err(|e| format!("{:?}", e.kind))?;
+    // Kept, an answer without the files would be taken for all there is.
+    if mail.attachments_unknown {
+        return Err("the attachments could not be listed".into());
+    }
+    let (mut unreadable, mut pictures, mut partly, mut failed) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut small = Vec::new();
+    let body = short_links(&body_text(&mail.msg));
+    if body.chars().count() > MAIL_CHARS {
+        partly.push("the e-mail itself".to_string());
+    }
     let mut sources = vec![Source {
         id: None,
         name: "the e-mail itself".into(),
@@ -512,13 +552,19 @@ async fn read_one(
             mail.msg.from.address,
             mail.msg.received_at.date_naive(),
             mail.msg.subject,
-            render::cap(&short_links(&body_text(&mail.msg)), MAIL_CHARS)
+            render::cap(&body, MAIL_CHARS)
         ),
     }];
-    let mut unreadable = Vec::new();
-    for att in mail.attachments.iter().take(MAX_FILES) {
-        if att.size_bytes > MAX_ATTACHMENT_BYTES {
-            unreadable.push(att.name.clone());
+    let mut size = 0;
+    let names = attachment_names(&mail.attachments);
+    let files = mail
+        .attachments
+        .iter()
+        .zip(names)
+        .filter(|(a, _)| !is_no_document(a));
+    for (i, (att, name)) in files.enumerate() {
+        if i >= MAX_FILES || size >= LETTER_CHARS || att.size_bytes > MAX_ATTACHMENT_BYTES {
+            unreadable.push(name);
             continue;
         }
         let doc = {
@@ -527,27 +573,88 @@ async fn read_one(
         };
         match doc.map_err(|e| format!("{:?}", e.kind))? {
             Document::Text(t) if t.chars().filter(|c| c.is_alphanumeric()).count() >= 20 => {
+                if t.chars().count() > FILE_CHARS {
+                    partly.push(name.clone());
+                }
+                let text = render::cap(&t, FILE_CHARS);
+                size += text.chars().count();
                 sources.push(Source {
                     id: Some(att.id.clone()),
-                    name: att.name.clone(),
-                    text: render::cap(&t, FILE_CHARS),
+                    name,
+                    text,
                 });
             }
             Document::Failed(e) if e == crate::ctx::CONVERTER_BUSY => return Err(e),
-            // A scan has no text; a picture or an odd file none we can read.
-            _ => unreadable.push(att.name.clone()),
+            // The converter may be there, or have more time, another day.
+            Document::Failed(_) | Document::NoConverter => failed.push(name),
+            Document::Image if att.size_bytes < PHOTO_BYTES => small.push(name),
+            Document::Image => pictures.push(name),
+            // A scan has no text.
+            Document::Text(_) => unreadable.push(name),
         }
     }
-    let text = receipts::letter(&sources);
-    let answer = tokio::time::timeout(MODEL_TIME, reader.read(&text))
-        .await
-        .map_err(|_| "the model took too long".to_string())??;
+    // Found by a search for a common word: only worth the model's time when
+    // it speaks of money.
+    let worth =
+        looks_like_receipt(s) || sources.iter().any(|s| receipts::may_hold_purchase(&s.text));
+    let received = mail.msg.received_at.date_naive();
+    let receipts = if worth {
+        let text = receipts::letter(&sources);
+        let answer = tokio::time::timeout(MODEL_TIME, reader.read(&text))
+            .await
+            .map_err(|_| "the model took too long".to_string())??;
+        let listed = answer
+            .get("receipts")
+            .and_then(Value::as_array)
+            .ok_or("the model's answer was not in the form")?
+            .iter()
+            .filter(|r| r.get("type").and_then(Value::as_str) != Some("none"))
+            .count();
+        let receipts = receipts::accept(&answer, &sources, received);
+        if listed > receipts.len() {
+            partly.push(format!("{} more receipts in it", listed - receipts.len()));
+        }
+        receipts
+    } else {
+        Vec::new()
+    };
+    if receipts.is_empty() {
+        pictures.append(&mut small);
+    }
     Ok(Reading {
         schema: SCHEMA_VERSION,
-        receipts: receipts::accept(&answer, &sources),
+        receipts,
         unreadable,
+        pictures,
+        partly,
+        failed,
         read_at: Utc::now(),
     })
+}
+
+/// Files no receipt comes as: signatures, calendar entries, cards.
+fn is_no_document(a: &pidge_core::Attachment) -> bool {
+    const ENDINGS: [&str; 9] = [
+        ".p7s", ".p7m", ".asc", ".sig", ".ics", ".vcf", ".mp3", ".mp4", ".mov",
+    ];
+    let name = a.name.to_lowercase();
+    ENDINGS.iter().any(|e| name.ends_with(e))
+}
+
+/// The attachments' names, no two the same: what a reading is tied to its
+/// document by when the mail service gives it a new id.
+pub(crate) fn attachment_names(attachments: &[pidge_core::Attachment]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in attachments {
+        let mut name = a.name.clone();
+        let mut n = 2;
+        while out.contains(&name) {
+            name = format!("{} ({n})", a.name);
+            n += 1;
+        }
+        out.push(name);
+    }
+    out
 }
 
 /// How well a receipt fits the words looked for.
@@ -575,22 +682,23 @@ fn purchases(
         .iter()
         .filter_map(|s| Some((s, readings.get(&key(&s.item.account, &s.item.id))?)))
         .flat_map(|(s, r)| {
-            r.receipts.iter().map(move |receipt| Found {
-                handle: s.handle.clone(),
-                account: s.item.account.clone(),
-                message: s.item.id.clone(),
-                received: s.item.received_at.with_timezone(&tz).date_naive(),
-                deleted: s.item.folder == Folder::Deleted,
-                receipt: receipt.clone(),
-            })
+            r.receipts
+                .iter()
+                .enumerate()
+                .map(move |(part, receipt)| Found {
+                    handle: s.handle.clone(),
+                    account: s.item.account.clone(),
+                    message: s.item.id.clone(),
+                    received: s.item.received_at.with_timezone(&tz).date_naive(),
+                    deleted: s.item.folder == Folder::Deleted,
+                    part,
+                    receipt: receipt.clone(),
+                })
         })
         .collect();
     let mut out = receipts::merge(found);
     // Merged first: an order from October can be an invoice in November.
-    out.retain(|p| {
-        let day = p.main.day();
-        scope.since.is_none_or(|s| day >= s) && scope.before.is_none_or(|b| day < b)
-    });
+    out.retain(|p| p.within(scope.since, scope.before));
     out.sort_by_key(|p| (p.main.day(), p.main.handle.clone()));
     if !scope.words.is_empty() {
         let subject = |f: &Found| {
@@ -639,15 +747,8 @@ fn period(scope: &Scope, input: &ReceiptsInput) -> String {
 /// With this many or fewer, each is told in full.
 const IN_FULL: usize = 5;
 
-fn answer(
-    mails: &[Stored],
-    outcome: &Outcome,
-    purchases: &[Purchase],
-    scope: &Scope,
-    input: &ReceiptsInput,
-    notes: &[String],
-) -> Output {
-    let mut text: String = notes.iter().map(|n| format!("{n}\n")).collect();
+fn answer(purchases: &[Purchase], scope: &Scope, input: &ReceiptsInput, gaps: &[String]) -> Output {
+    let mut text: String = gaps.iter().map(|n| format!("{n}\n")).collect();
     let period = period(scope, input);
     if purchases.is_empty() {
         text.push_str(&format!("No receipts found{period}."));
@@ -673,49 +774,70 @@ fn answer(
             text.push_str(&format!("\nTotal: {}", totals.join(", ")));
         }
     }
-    let unread = unread(mails, outcome);
-    text.push_str(&missing(&unread));
     if purchases.iter().any(|p| !p.main.receipt.check.is_empty()) {
         text.push_str("\n\"check\": not found in the document, or it does not add up; look at it (mail_read, mail_attachment) before relying on it.");
     }
     let data = json!({
         "total": purchases.len(),
-        "complete": outcome.pending.is_empty() && outcome.refused.is_empty() && outcome.failed.is_empty(),
+        "complete": gaps.is_empty(),
+        "gaps": gaps,
+        // The same list again, for its files.
+        "again": {
+            "text": input.text,
+            "since": input.since,
+            "before": input.before,
+            "from": input.from,
+            "account": input.account,
+            "ids": input.ids,
+        },
         "receipts": purchases.iter().map(receipt_json).collect::<Vec<_>>(),
         "totals": receipts::totals(purchases)
             .iter()
             .map(|(c, t)| json!({ "currency": c, "amount": receipts::plain(*t) }))
             .collect::<Vec<_>>(),
-        "not_read": unread.iter().map(|s| s.handle.clone()).collect::<Vec<_>>(),
     });
     Output::new(text, data)
 }
 
-/// Mails that looked like a receipt and gave nothing but a file nobody could
-/// read: missing from the list, not absent.
-fn unread(mails: &[Stored], outcome: &Outcome) -> Vec<Stored> {
-    mails
-        .iter()
-        .filter(|s| {
-            outcome
-                .readings
-                .get(&key(&s.item.account, &s.item.id))
-                .is_some_and(|r| r.receipts.is_empty() && !r.unreadable.is_empty())
-                && (s.class.kind.as_deref() == Some(Kind::Receipt.as_str())
-                    || speaks_of_receipts(&s.item.subject))
-        })
-        .cloned()
-        .collect()
-}
-
-fn missing(unread: &[Stored]) -> String {
-    if unread.is_empty() {
-        return String::new();
+/// What was in the mails and is not in the list, or may not be.
+fn not_read(mails: &[Stored], outcome: &Outcome) -> Vec<String> {
+    let which = |test: &dyn Fn(&Stored, &Reading) -> bool| -> Vec<Stored> {
+        mails
+            .iter()
+            .filter(|s| {
+                outcome
+                    .readings
+                    .get(&key(&s.item.account, &s.item.id))
+                    .is_some_and(|r| test(s, r))
+            })
+            .cloned()
+            .collect()
+    };
+    let mut out = Vec::new();
+    let nobody = which(&|s, r| {
+        !r.unreadable.is_empty() || (!r.pictures.is_empty() && looks_like_receipt(s))
+    });
+    if !nobody.is_empty() {
+        out.push(format!(
+            "The list may lack receipts in {}: an attachment there is a photo, a scan or a file pidge cannot read; the user has to look.",
+            handles(&nobody)
+        ));
     }
-    format!(
-        "\nNot in the list: {} (an attachment that is a photo, a scan or a file pidge cannot read; the user has to look).",
-        handles(unread)
-    )
+    let failed = which(&|_, r| !r.failed.is_empty());
+    if !failed.is_empty() {
+        out.push(format!(
+            "The list may lack receipts in {}: an attachment there could not be converted to text. The same call in an hour tries again.",
+            handles(&failed)
+        ));
+    }
+    let partly = which(&|_, r| !r.partly.is_empty());
+    if !partly.is_empty() {
+        out.push(format!(
+            "The list may lack receipts in {}: too long to read all of it.",
+            handles(&partly)
+        ));
+    }
+    out
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -732,12 +854,11 @@ async fn hand_over(
     user: &Arc<User>,
     save: Save,
     purchases: &[Purchase],
-    mails: &[Stored],
     outcome: &Outcome,
     scope: &Scope,
-    notes: &[String],
+    gaps: &[String],
 ) -> OpResult<Output> {
-    let mut text: String = notes.iter().map(|n| format!("{n}\n")).collect();
+    let mut text: String = gaps.iter().map(|n| format!("{n}\n")).collect();
     // Files the user files away have to be all of them.
     if save == Save::Zip && !outcome.pending.is_empty() {
         text.push_str("No file yet, for that reason.");
@@ -745,7 +866,6 @@ async fn hand_over(
     }
     if purchases.is_empty() {
         text.push_str("No receipts there to save.");
-        text.push_str(&missing(&unread(mails, outcome)));
         return Ok(Output::new(text, json!({ "files": [] })));
     }
     let mut files = Vec::new();
@@ -760,7 +880,7 @@ async fn hand_over(
                 .unwrap_or_default(),
         );
         let file = user
-            .bundle(purchases, &format!("Receipts_{first}_{last}.zip"))
+            .bundle(purchases, &format!("Receipts_{first}_{last}.zip"), gaps)
             .await?;
         let done = user.hand_over(file.clone()).await?;
         text.push_str(&format!(
@@ -768,7 +888,12 @@ async fn hand_over(
             purchases.len(),
             done.text
         ));
-        files.push(json!({ "name": file.name, "url": done.url }));
+        files.push(json!({
+            "name": file.name,
+            "url": done.url,
+            "count": purchases.len(),
+            "gaps": gaps,
+        }));
     } else {
         if purchases.len() > MAX_SINGLE {
             return Err(OpError::usage(format!(
@@ -783,15 +908,13 @@ async fn hand_over(
             lines.push(format!("{}: {}", p.main.handle, done.text));
             files.push(json!({
                 "id": p.main.handle,
-                "supplier": p.main.receipt.supplier,
-                "total": p.main.receipt.total.map(receipts::plain),
+                "part": p.main.part,
                 "name": file.name,
                 "url": done.url,
             }));
         }
         text.push_str(&lines.join("\n"));
     }
-    text.push_str(&missing(&unread(mails, outcome)));
     Ok(Output::new(text, json!({ "files": files })))
 }
 
@@ -852,6 +975,7 @@ fn receipt_json(p: &Purchase) -> Value {
     let r = &p.main.receipt;
     json!({
         "id": p.main.handle,
+        "part": p.main.part,
         "type": r.kind,
         "date": p.main.day(),
         "supplier": r.supplier,

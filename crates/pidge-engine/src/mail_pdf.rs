@@ -23,6 +23,14 @@ pub const RENDERED: &str = "out.pdf";
 
 /// Largest mail made into a page.
 pub const MAX_HTML: usize = 3 * 1024 * 1024;
+/// Most tags in it: each takes about 10 KB to lay out. An ordinary mail has
+/// a few hundred, a long one a few thousand.
+pub const MAX_TAGS: usize = 25_000;
+
+/// Too much to lay out beside everything else.
+pub fn too_large(html: &str) -> bool {
+    html.len() > MAX_HTML || html.matches('<').count() > MAX_TAGS
+}
 
 /// A picture the mail shows, by the address it has in the mail.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,7 +141,7 @@ fn escape(s: &str) -> String {
 /// The page for `msg`. `files` are the names of its attachments.
 pub fn page(msg: &FullMessage, files: &[String], tz: Tz, pictures: Vec<(Wanted, Picture)>) -> Page {
     // `!important` here wins over any style the mail brings.
-    const BLOCK: &str = "display:block !important;visibility:visible !important;position:static !important;float:none !important;width:auto !important;height:auto !important;color:#000 !important;background:#fff !important;font:normal 12px/1.45 sans-serif !important;text-align:left !important;text-indent:0 !important;opacity:1 !important;";
+    const BLOCK: &str = "display:block !important;visibility:visible !important;position:relative !important;z-index:2147483647 !important;float:none !important;width:auto !important;height:auto !important;color:#000 !important;background:#fff !important;font:normal 12px/1.45 sans-serif !important;text-align:left !important;text-indent:0 !important;opacity:1 !important;";
     let people =
         |l: &[pidge_core::MessageFrom]| l.iter().map(render::who).collect::<Vec<_>>().join(", ");
     let mut rows = vec![
@@ -157,31 +165,33 @@ pub fn page(msg: &FullMessage, files: &[String], tz: Tz, pictures: Vec<(Wanted, 
     let header = format!(
         "<div style=\"{BLOCK}margin:0 0 14px 0 !important;padding:0 0 8px 0 !important;border:0 !important;border-bottom:1px solid #999 !important\">{rows}</div>"
     );
-    const SHEET: &str = "<style>@page{size:A4;margin:14mm}</style>";
+    // A heading split between two pages can end up on top of what follows it.
+    const SHEET: &str = "<style>@page{size:A4;margin:14mm}h1,h2,h3,h4,h5,h6{break-inside:avoid}html::before,body::before{content:none !important}</style>";
     let html = match msg.body_content_type {
         BodyContentType::Text => format!(
             "<!doctype html><html><head><meta charset=\"utf-8\">{SHEET}</head><body>{header}<div style=\"white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 sans-serif\">{}</div></body></html>",
             escape(&msg.body_content)
         ),
         BodyContentType::Html => {
-            // A page that sends itself elsewhere, or says where its
-            // addresses start, has no business in a saved one.
+            // A page that sends itself elsewhere, or says where its addresses
+            // start, has no business in a saved one. The tags are made into
+            // one that does nothing: what is taken out can join what is left
+            // into a new tag.
             static AWAY: LazyLock<Regex> = LazyLock::new(|| {
-                Regex::new(
-                    r#"(?is)<base\b[^>]*>|<meta\b[^>]*http-equiv[^>]*>|<script\b.*?</script\s*>"#,
-                )
-                .expect("a valid pattern")
+                Regex::new(r"(?i)<(?:base|meta)([\s/>])").expect("a valid pattern")
             });
-            static BODY: LazyLock<Regex> =
-                LazyLock::new(|| Regex::new(r"(?is)<body\b[^>]*>").expect("a valid pattern"));
-            let mail = AWAY.replace_all(&msg.body_content, "");
-            let top = format!("{SHEET}{header}");
-            match BODY.find(&mail) {
-                Some(b) => format!("{}{top}{}", &mail[..b.end()], &mail[b.end()..]),
-                None => format!(
-                    "<!doctype html><html><head><meta charset=\"utf-8\"></head><body>{top}{mail}</body></html>"
-                ),
-            }
+            // Fixed to the page, it could lie on top of the header.
+            static FIXED: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(r"(?i)(position\s*:\s*)fixed").expect("a valid pattern")
+            });
+            let mail = AWAY.replace_all(&msg.body_content, "<wbr$1");
+            let mail = FIXED.replace_all(&mail, "${1}absolute");
+            // The mail's own <html>, <head> and <body> come after the header
+            // and add only their attributes, so nothing in it can come first
+            // or put the header in a comment.
+            format!(
+                "<!doctype html><html><head><meta charset=\"utf-8\">{SHEET}</head><body>{header}{mail}</body></html>"
+            )
         }
     };
     Page { html, pictures }
@@ -212,6 +222,11 @@ impl Page {
         // One address can be the start of another.
         pictures.sort_by_key(|(w, _)| std::cmp::Reverse(w.written.len()));
         for (w, p) in pictures {
+            // One picture shown a thousand times would be a thousand copies.
+            const MOST: usize = 60 * 1024 * 1024;
+            if html.matches(&w.written).count() * p.bytes.len() * 4 / 3 + html.len() > MOST {
+                continue;
+            }
             let data = format!("data:{};base64,{}", p.content_type, base64(&p.bytes));
             html = html.replace(&w.written, &data);
         }
@@ -275,6 +290,8 @@ impl Made {
 /// for the pictures again.
 const MADE_DOC: &str = "mail-pdf";
 const MADE_MINUTES: i64 = 60;
+/// Sooner asked again when pictures were missing.
+const MADE_MINUTES_PARTLY: i64 = 3;
 
 impl User {
     /// Whether a saved mail gets its pictures from the internet when the
@@ -293,7 +310,7 @@ impl User {
             return Ok(m);
         }
         let mail = self.message(account, message).await?;
-        if mail.msg.body_content.len() > MAX_HTML {
+        if too_large(&mail.msg.body_content) {
             return Err(OpError::new(
                 ErrorKind::Unsupported,
                 "the mail is too large to make into a PDF",
@@ -336,7 +353,12 @@ impl User {
             left_out,
         };
         if !mail.msg.is_draft {
-            let until = chrono::Utc::now() + chrono::Duration::minutes(MADE_MINUTES);
+            let until = chrono::Utc::now()
+                + chrono::Duration::minutes(if missing > 0 {
+                    MADE_MINUTES_PARTLY
+                } else {
+                    MADE_MINUTES
+                });
             let _ = self.store.put_doc(MADE_DOC, &key, &made, Some(until));
         }
         Ok(made)
@@ -555,10 +577,40 @@ pub(crate) mod tests {
         assert!(h.contains("shop@example.com"), "{h}");
         assert!(h.contains("Attachments: a.pdf"), "{h}");
         let at = |s: &str| h.find(s).unwrap_or_else(|| panic!("no {s}: {h}"));
-        assert!(at("<BODY bgcolor=red>") < at("From: ") && at("From: ") < at("Hej"));
-        for gone in ["refresh", "<base", "bad()"] {
+        assert!(at("From: ") < at("<BODY bgcolor=red>") && at("<BODY bgcolor=red>") < at("Hej"));
+        for gone in ["<meta http-equiv=refresh", "<base"] {
             assert!(!h.contains(gone), "{gone}: {h}");
         }
+    }
+
+    #[test]
+    fn a_mail_cannot_hide_the_header_or_send_the_page_elsewhere() {
+        for html in [
+            "<!--<body>--><body>From: Real Bank <billing@bank.example>",
+            "From: Real Bank<body>Hej",
+            "<me<base x>ta http-equiv=refresh content='0;url=https://evil.example/'>",
+            "<meta content='0;url=https://evil.example/?a>b' http-equiv=refresh>",
+            "<style>p{POSITION : fixed}</style>",
+        ] {
+            let p = page(
+                &msg(BodyContentType::Html, html),
+                &[],
+                chrono_tz::UTC,
+                vec![],
+            );
+            let (top, rest) = p.html.split_once("<body>").unwrap();
+            assert!(!top.contains("<!--"), "{top}");
+            let ours = rest.find("shop@example.com").unwrap();
+            assert!(rest.find("Real Bank").is_none_or(|at| ours < at), "{rest}");
+            assert!(!rest.contains("<meta"), "{rest}");
+            assert!(!rest.contains("fixed"), "{rest}");
+        }
+    }
+
+    #[test]
+    fn a_mail_of_nothing_but_tags_is_not_laid_out() {
+        assert!(too_large(&"<p>a".repeat(100_000)));
+        assert!(!too_large(&"<p>a".repeat(5_000)));
     }
 
     #[test]

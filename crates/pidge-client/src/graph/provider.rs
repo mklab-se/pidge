@@ -682,14 +682,16 @@ impl Provider for GraphProvider {
     }
 
     async fn search(&self, query: &SearchQuery) -> ProviderResult<Vec<MailItem>> {
-        let limit = query.limit.clamp(1, 100).to_string();
+        const PAGE: usize = 100;
+        let most = query.limit.max(1);
+        let limit = most.min(PAGE).to_string();
         let kql = kql(query);
         let path = match &query.folder {
             Some(f) => format!("/me/mailFolders/{}/messages", Self::destination(f)?),
             None => "/me/messages".to_string(),
         };
         let url = self.url(&path);
-        let body = if kql.is_empty() {
+        let mut body = if kql.is_empty() {
             let mut filter = Vec::new();
             if query.unread == Some(true) {
                 filter.push("isRead eq false".to_string());
@@ -716,11 +718,22 @@ impl Provider for GraphProvider {
             )
             .await?
         };
-        let values = body
-            .get("value")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let mut values: Vec<Value> = Vec::new();
+        loop {
+            if let Some(Value::Array(page)) = body.get_mut("value") {
+                values.append(page);
+            }
+            match body.get("@odata.nextLink").and_then(Value::as_str) {
+                Some(next) if values.len() < most => {
+                    super::check_continuation(next, &self.client.base_url)
+                        .map_err(|e| self.err(e))?;
+                    let next = next.to_string();
+                    body = self.get_json(&next, &[]).await?;
+                }
+                _ => break,
+            }
+        }
+        values.truncate(most);
         let mut items = self.items(&values).await;
         if query.unread == Some(true) {
             items.retain(|i| i.unread);

@@ -112,6 +112,6 @@
 
 ### Task 8: Fixtures, live check, documents
 
-- [ ] Made-up invoices as text fixtures for the spec's seven cases, with the customer's VAT number present; an ignored test runs them against the configured chat model. Run it once against terra and fix the prompt until all seven pass.
-- [ ] `CHANGELOG.md`, `README.md`, `docs/mcp.md`, `ARCHITECTURE.md`, `CLAUDE.md`, `deploy/azure/README.md`.
-- [ ] Full checks, image build, fresh review of the whole change, fixes. Then ask the user about the release.
+- [x] Made-up invoices as text fixtures for the spec's seven cases, with the customer's VAT number present; an ignored test runs them against the configured chat model. Run it once against terra and fix the prompt until all seven pass.
+- [x] `CHANGELOG.md`, `README.md`, `docs/mcp.md`, `ARCHITECTURE.md`, `CLAUDE.md`, `deploy/azure/README.md`.
+- [x] Full checks, image build, fresh review of the whole change, fixes. Then ask the user about the release.

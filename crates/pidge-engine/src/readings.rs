@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 
 use crate::ctx::User;
-use crate::receipts::{Reading, SCHEMA_VERSION};
+use crate::receipts::Reading;
 
 /// Readings by mailbox and message ([`key`]).
 pub type Readings = BTreeMap<String, Reading>;
@@ -76,7 +76,7 @@ impl User {
         };
         keys.iter()
             .filter_map(|k| all.get_key_value(k))
-            .filter(|(_, r)| r.schema == SCHEMA_VERSION)
+            .filter(|(_, r)| r.holds())
             .map(|(k, r)| (k.clone(), r.clone()))
             .collect()
     }
@@ -84,6 +84,12 @@ impl User {
     /// Keep readings. What is stored is read first: another process may have
     /// added to it, and what cannot be read is never saved over.
     pub(crate) async fn keep_readings(&self, new: Readings) {
+        // A mailbox can be disconnected while its mail is read.
+        let mine: Vec<String> = self.addresses().iter().map(|a| key(a, "")).collect();
+        let new: Readings = new
+            .into_iter()
+            .filter(|(k, _)| mine.iter().any(|m| k.starts_with(m)))
+            .collect();
         if new.is_empty() {
             return;
         }
@@ -123,12 +129,16 @@ impl User {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::receipts::SCHEMA_VERSION;
 
     fn reading(schema: u32) -> Reading {
         Reading {
             schema,
             receipts: vec![],
             unreadable: vec![],
+            pictures: vec![],
+            partly: vec![],
+            failed: vec![],
             read_at: chrono::Utc::now(),
         }
     }
@@ -154,15 +164,19 @@ mod tests {
         let (a, _) = crate::tests::setup().await;
         a.set_readings(store.clone());
         let (one, old, other) = (
-            key("Me@x.se", "1"),
-            key("me@x.se", "2"),
-            key("me@x.se.no", "1"),
+            key("Me@example.se", "1"),
+            key("me@example.se", "2"),
+            key("me@example.se.no", "1"),
         );
+        // Of another mailbox, kept when it was still connected.
+        store
+            .save(&[(other.clone(), reading(SCHEMA_VERSION))].into())
+            .await
+            .unwrap();
         a.keep_readings(
             [
                 (one.clone(), reading(SCHEMA_VERSION)),
                 (old.clone(), reading(SCHEMA_VERSION - 1)),
-                (other.clone(), reading(SCHEMA_VERSION)),
             ]
             .into(),
         )
@@ -174,9 +188,29 @@ mod tests {
         let got = b.readings(&keys).await;
         assert_eq!(got.keys().collect::<Vec<_>>(), [&other, &one]);
 
-        b.forget_readings("me@x.se").await;
+        b.forget_readings("me@example.se").await;
         assert_eq!(b.readings(&keys).await.len(), 1);
         assert_eq!(store.load().await.unwrap().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_kept_of_a_mailbox_that_is_gone() {
+        let (u, _) = crate::tests::setup().await;
+        let k = key("gone@example.se", "1");
+        u.keep_readings([(k.clone(), reading(SCHEMA_VERSION))].into())
+            .await;
+        assert!(u.readings(&[k]).await.is_empty());
+    }
+
+    #[test]
+    fn a_document_not_converted_is_tried_again_in_an_hour() {
+        let mut r = reading(SCHEMA_VERSION);
+        r.failed.push("a.pdf".into());
+        assert!(r.holds());
+        r.read_at -= chrono::Duration::minutes(61);
+        assert!(!r.holds());
+        r.failed.clear();
+        assert!(r.holds());
     }
 
     #[tokio::test]
@@ -184,10 +218,10 @@ mod tests {
         let store = std::sync::Arc::new(Broken::default());
         let (u, _) = crate::tests::setup().await;
         u.set_readings(store.clone());
-        u.keep_readings([("a|1".to_string(), reading(SCHEMA_VERSION))].into())
+        u.keep_readings([("me@example.se|1".to_string(), reading(SCHEMA_VERSION))].into())
             .await;
         assert!(!store.0.load(std::sync::atomic::Ordering::SeqCst));
-        assert_eq!(u.readings(&["a|1".into()]).await.len(), 1);
+        assert_eq!(u.readings(&["me@example.se|1".into()]).await.len(), 1);
     }
 
     #[tokio::test]

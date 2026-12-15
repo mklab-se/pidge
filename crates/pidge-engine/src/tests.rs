@@ -42,6 +42,8 @@ pub(crate) struct Fake {
     lost: Mutex<Vec<String>>,
     /// Attachments by message, besides those of `a1`.
     files: Mutex<Vec<(String, Attachment)>>,
+    /// Messages whose attachments cannot be listed just now.
+    unlisted: Mutex<Vec<String>>,
     /// Attachments fetched from the mailbox.
     attachment_reads: Mutex<usize>,
     searching: std::sync::atomic::AtomicUsize,
@@ -293,6 +295,9 @@ impl Provider for Fake {
         Ok(())
     }
     async fn list_attachments(&self, id: &str) -> ProviderResult<Vec<Attachment>> {
+        if self.unlisted.lock().unwrap().iter().any(|u| u == id) {
+            return Err(ProviderError::Other("busy".into()));
+        }
         if id != "a1" {
             let files = self.files.lock().unwrap();
             return Ok(files
@@ -527,6 +532,9 @@ impl Host for TestHost {
         // A test's file can say what is in it.
         if let Some(text) = name.strip_prefix("says:") {
             return Some(Ok(text.to_string()));
+        }
+        if name.starts_with("slow:") {
+            return Some(Err("conversion timed out".into()));
         }
         Some(Ok(format!("Text of {name}: 948 kr")))
     }
@@ -3473,7 +3481,7 @@ mod receipts {
         let p9 = handle_of(&user, "p9");
         assert!(
             out.text.contains(&format!(
-                "Not in the list: {p9} (an attachment that is a photo"
+                "The list may lack receipts in {p9}: an attachment there is a photo"
             )),
             "{}",
             out.text
@@ -3553,6 +3561,118 @@ mod receipts {
         let files = zipped(&user).await;
         let (_, lost) = files.iter().find(|(n, _)| n == "MISSING.txt").unwrap();
         assert!(lost.contains("Sample_Cloud"), "{lost}");
+    }
+
+    fn pdf(id: &str, name: &str) -> Attachment {
+        Attachment {
+            id: id.into(),
+            name: name.into(),
+            content_type: "application/pdf".into(),
+            size_bytes: 10,
+            is_inline: false,
+            content_id: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn attachments_that_cannot_be_listed_are_not_taken_for_none() {
+        let (user, fake, _) = november(reader()).await;
+        fake.unlisted.lock().unwrap().push("c1".into());
+        let out = call(&user, "mail_receipts", november_call()).await.unwrap();
+        assert!(out.text.contains("could not read"), "{}", out.text);
+        assert_eq!(out.data["complete"], false);
+        fake.unlisted.lock().unwrap().clear();
+        let out = call(&user, "mail_receipts", november_call()).await.unwrap();
+        assert!(out.text.contains("212.40 EUR"), "{}", out.text);
+        assert_eq!(out.data["complete"], true);
+    }
+
+    #[tokio::test]
+    async fn every_file_not_read_is_said_also_beside_one_that_was() {
+        let (user, fake, _) = november(reader()).await;
+        fake.files.lock().unwrap().extend([
+            ("c1".to_string(), pdf("p2", "slow:big.pdf")),
+            ("c1".to_string(), pdf("p3", "says:")),
+            ("c1".to_string(), pdf("p4", "signature.p7s")),
+        ]);
+        let out = call(&user, "mail_receipts", november_call()).await.unwrap();
+        let c1 = handle_of(&user, "c1");
+        assert!(out.text.contains("212.40 EUR"), "{}", out.text);
+        for why in ["could not be converted", "a photo, a scan"] {
+            assert!(
+                out.text
+                    .lines()
+                    .any(|l| l.contains(&format!("in {c1}: ")) && l.contains(why)),
+                "{why}: {}",
+                out.text
+            );
+        }
+        assert_eq!(out.data["complete"], false);
+        assert_eq!(out.data["gaps"].as_array().unwrap().len(), 2);
+        // The file says it too.
+        let files = zipped(&user).await;
+        let (_, text) = files.iter().find(|(n, _)| n == "MISSING.txt").unwrap();
+        assert!(text.contains("could not be converted"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn an_invoice_is_listed_by_its_own_day_whenever_the_mail_came() {
+        let (user, fake, _) = november(Reader {
+            answers: vec![(
+                "R-12",
+                form(json!({ "date": "2026-12-01", "number": "R-12" })),
+            )],
+            ..Default::default()
+        })
+        .await;
+        fake.mail
+            .lock()
+            .unwrap()
+            .push(at("r12", "rent@example.com", "Faktura hyra", "2026-11-03"));
+        fake.bodies
+            .lock()
+            .unwrap()
+            .push(("r12".into(), HOSTING.replace("F-1001", "R-12 2026-12-01")));
+        let out = call(&user, "mail_receipts", november_call()).await.unwrap();
+        assert_eq!(out.data["total"], 0, "{}", out.text);
+        let december = json!({ "since": "2026-12-01", "before": "2027-01-01" });
+        let out = call(&user, "mail_receipts", december).await.unwrap();
+        assert_eq!(out.data["total"], 1, "{}", out.text);
+    }
+
+    #[tokio::test]
+    async fn a_receipt_is_found_though_only_its_text_says_so() {
+        let (user, fake, reader) = november(reader()).await;
+        let hits = [
+            at("q1", "hello@shop.example", "Tack!", "2026-11-12"),
+            at("q2", "bob@example.com", "Lunch?", "2026-11-12"),
+        ];
+        fake.mail.lock().unwrap().extend(hits.clone());
+        fake.found.lock().unwrap().extend(hits);
+        fake.bodies.lock().unwrap().extend([
+            ("q1".into(), API.replace("555-1", "555-1 (q1)")),
+            ("q2".into(), "Did you keep the receipt?".into()),
+        ]);
+        call(&user, "mail_receipts", november_call()).await.unwrap();
+        let read = reader.read.lock().unwrap();
+        assert!(read.iter().any(|t| t.contains("(q1)")));
+        // No money in it: the model was not asked.
+        assert!(!read.iter().any(|t| t.contains("Did you keep")));
+    }
+
+    #[tokio::test]
+    async fn a_document_is_found_though_its_id_is_new() {
+        let (user, fake, _) = november(reader()).await;
+        call(&user, "mail_receipts", november_call()).await.unwrap();
+        fake.files.lock().unwrap()[0].1.id = "new".into();
+        let c1 = user.store.get(ME, "c1").unwrap().unwrap();
+        let mut mail: crate::ctx::Read = user.store.get_body(ME, "c1").unwrap().unwrap();
+        mail.attachments[0].id = "new".into();
+        user.store.put_body(ME, "c1", &mail).unwrap();
+        let args = json!({ "ids": [c1.handle.clone(), c1.handle], "save": "file" });
+        let out = call(&user, "mail_receipts", args).await.unwrap();
+        // Named twice, it is one file.
+        assert_eq!(out.data["files"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]

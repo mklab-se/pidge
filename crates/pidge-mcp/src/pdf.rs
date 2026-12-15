@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use pidge_engine::mail_pdf::{self, MAX_HTML, Page, RENDERED};
+use pidge_engine::mail_pdf::{self, Page, RENDERED};
 use tokio::process::Command;
 
 use crate::markitdown::{ConvertError, WorkDir, limit_resources, scrub_environment};
@@ -16,8 +16,9 @@ use crate::markitdown::{ConvertError, WorkDir, limit_resources, scrub_environmen
 pub const RENDER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Largest PDF handed on.
 const MAX_PDF_BYTES: u64 = 30 * 1024 * 1024;
-/// Address space of the renderer. It maps about 400 MB for an ordinary mail.
-const MEMORY: u64 = 1536 * 1024 * 1024;
+/// Address space of the renderer. It maps about 400 MB for an ordinary mail,
+/// and the container has 1 GB for everything.
+const MEMORY: u64 = 700 * 1024 * 1024;
 
 /// `page` as a PDF, rendered by `python` within `timeout`.
 pub async fn render(
@@ -25,7 +26,7 @@ pub async fn render(
     page: &Page,
     timeout: Duration,
 ) -> Result<Vec<u8>, ConvertError> {
-    if page.html.len() > MAX_HTML {
+    if mail_pdf::too_large(&page.html) {
         return Err(ConvertError::TooLarge);
     }
     let staging = |_| ConvertError::Failed("could not stage the mail".into());
@@ -147,7 +148,7 @@ pub(crate) mod tests {
         assert_eq!(odd, Err(ConvertError::Failed("no PDF came out".into())));
         let huge = render(
             FAKE.as_ref(),
-            &page(&"x".repeat(MAX_HTML + 1)),
+            &page(&"x".repeat(mail_pdf::MAX_HTML + 1)),
             RENDER_TIMEOUT,
         )
         .await;

@@ -250,6 +250,9 @@ pub(crate) const LANES: usize = 3;
 pub struct Read {
     pub msg: pidge_core::FullMessage,
     pub attachments: Vec<pidge_core::Attachment>,
+    /// The mail service would not list them this time.
+    #[serde(default, skip)]
+    pub attachments_unknown: bool,
 }
 
 impl User {
@@ -377,19 +380,25 @@ impl User {
         let provider = self.provider(account)?;
         let _turn = self.lane(account).await;
         let msg = provider.get_message(id).await?;
-        let attachments = if msg.has_attachments {
-            provider
-                .list_attachments(id)
-                .await
+        let listed = if msg.has_attachments {
+            provider.list_attachments(id).await
+        } else {
+            Ok(Vec::new())
+        };
+        let attachments_unknown = listed
+            .as_ref()
+            .inspect_err(|e| tracing::warn!(error = %e, "could not list attachments"))
+            .is_err();
+        let r = Read {
+            msg,
+            attachments: listed
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|a| !a.is_inline)
-                .collect()
-        } else {
-            Vec::new()
+                .collect(),
+            attachments_unknown,
         };
-        let r = Read { msg, attachments };
-        if !r.msg.is_draft {
+        if !r.msg.is_draft && !attachments_unknown {
             let _ = self.store.put_body(account, id, &r);
         }
         Ok(r)

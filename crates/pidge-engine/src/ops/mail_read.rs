@@ -1051,6 +1051,7 @@ async fn read_one(
     let crate::ctx::Read {
         msg,
         attachments: atts,
+        attachments_unknown,
     } = user.message(&t.account, &t.id).await?;
     let shown = |text: &str| {
         if input.links.unwrap_or(false) {
@@ -1060,6 +1061,9 @@ async fn read_one(
         }
     };
     let mut text = String::new();
+    if attachments_unknown {
+        text.push_str("It has attachments, but the mail service did not list them; the same call tries again.\n");
+    }
     let header = |m: &FullMessage| {
         let to: Vec<String> = m.to.iter().map(render::who).collect();
         let cc: Vec<String> = m.cc.iter().map(render::who).collect();

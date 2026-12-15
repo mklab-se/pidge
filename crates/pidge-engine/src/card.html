@@ -217,7 +217,7 @@
       const r = await call("mail_receipts", { ...args, intent: "pressed in the pidge card" });
       const c = cardOf(r);
       const all = (c && c.data && c.data.files) || [];
-      const file = all.find(f => !about || (f.supplier === about.supplier && f.total === about.total)) || all[0];
+      const file = all.find(f => !about || f.part === about.part) || all[0];
       if (!file || !file.url) {
         status.textContent = firstLine(r);
         return;
@@ -227,8 +227,9 @@
         const o = await request("ui/open-link", { url: file.url });
         opened = !(o && o.isError);
       } catch (e) { opened = false; }
-      if (opened) status.textContent = str(file.name);
-      else status.replaceChildren("Open this link: ", el("span", { class: "link" }, str(file.url)));
+      const lacks = (file.gaps || []).map(g => el("div", {}, str(g)));
+      if (opened) status.replaceChildren(str(file.name) + (file.count ? " (" + file.count + " receipts)" : ""), ...lacks);
+      else status.replaceChildren("Open this link: ", el("span", { class: "link" }, str(file.url)), ...lacks);
     } catch (e) {
       status.classList.add("error");
       status.textContent = e.message;
@@ -264,12 +265,12 @@
     const foot = el("div", { class: "foot" }, rows.length > 1 && totals ? "Total " + totals : "");
     const status = el("div", { class: "status", role: "status" });
     if (rows.length > 1) {
-      const ids = [...new Set(rows.flatMap(r => [r.id, ...(r.also || [])]))];
-      foot.append(button("Download all", e => open({ ids, save: "zip" }, e.currentTarget, status), true));
+      const again = Object.fromEntries(Object.entries((d && d.again) || {}).filter(([, v]) => v != null));
+      foot.append(button("Download all", e => open({ ...again, save: "zip" }, e.currentTarget, status), true));
     }
     box.append(foot, status);
     const out = el("div", {}, box);
-    if (d && d.complete === false) out.prepend(el("p", { class: "note" }, "The list is not complete yet."));
+    for (const g of ((d && d.gaps) || []).slice().reverse()) out.prepend(el("p", { class: "note" }, str(g)));
     return out;
   }
 

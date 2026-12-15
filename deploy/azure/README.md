@@ -554,8 +554,9 @@ exec uvx --from 'markitdown[all]' markitdown "$@"
 ## Mail as PDF
 
 `mail_read save=pdf`, and receipts that are only a mail, are rendered by WeasyPrint in the same
-image: a subprocess with a scrubbed environment, a throwaway work directory, a 30 s timeout, 1.5 GB
-of address space and a 30 MB output cap, one at a time. The renderer opens no address at all, on the
+image: a subprocess with a scrubbed environment, a throwaway work directory, a 30 s timeout, 700 MB
+of address space (the container has 1 GB for everything) and a 30 MB output cap, one at a time. A
+mail of more than 25,000 tags is refused. The renderer opens no address at all, on the
 network or on disk, but the pictures pidge has put beside the page. Pidge fetches those itself: only
 https from public addresses (checked after the name lookup, and again for each redirect), at most 40
 pictures, 5 MB each and 20 MB and 10 s together, and none of 1 or 2 pixels.

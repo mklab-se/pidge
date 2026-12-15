@@ -61,7 +61,9 @@ With `text` the best match comes first, otherwise the order is by date. The desc
 to use it for both aims instead of `mail_find` and `mail_attachment`.
 
 Candidates come from the index and from the mail service's own search with receipt words, also in
-other folders than the inbox. If a search or a reading did not finish, the first line says that the
+other folders than the inbox. A period is the document's date, so mails from 35 days before it to 35
+days after are looked at. Everything the list may lack (a search cut short, a file that is a scan or
+could not be converted) is said first, in the card and in the zip. If a search or a reading did not finish, the first line says that the
 list is not complete, and the rest goes on in the background.
 
 ### Reading
@@ -85,7 +87,8 @@ shown beside it when it differs: a foreign company can charge Swedish VAT. It is
 EU or outside the EU. A brand's home country is never used, because the same supplier can invoice
 from different companies. With neither an address nor a VAT number the country is "not stated".
 
-**Checked in code, not trusted:** total, VAT, VAT number and invoice number must be found in the
+**Checked in code, not trusted:** dates, currency, total, VAT (also "none"), VAT number, supplier and
+invoice number must be found in the
 text (allowing for number formats such as `1 495,00` and `1,495.00`), and VAT must fit total and
 rate. What fails is marked "check".
 
@@ -96,7 +99,8 @@ through the same wrapping as other mail content.
 
 Mails with the same supplier and invoice or order number are one purchase. An order confirmation
 and an invoice without a shared number are joined only when supplier and amount agree and they are
-at most 14 days apart, and the answer says so. A purchase counts once in the totals.
+at most 14 days apart, and the answer says so. One number with two different totals is two rows, both
+marked "check". A purchase counts once in the totals.
 
 ### The model
 

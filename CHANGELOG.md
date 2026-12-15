@@ -10,10 +10,11 @@ All notable changes to this project will be documented in this file.
   receipts for November" gives date, supplier, what was bought, amount, VAT and the supplier's
   country, read from the mails and their attachments, with totals per currency. For a return:
   `text="running shoes"` finds the one, with order number, payment and last day for returns. An
-  invoice, its order confirmation and its reminder are one purchase. Every amount and VAT number is
-  looked up in the document it came from, and the country counts only when the document states it;
-  what does not hold is marked `check`. Photos and scans are not read, and the answer says which
-  they are. It needs a chat model: the server's, or the one in your own Ailloy config. Without one
+  invoice, its order confirmation and its reminder are one purchase. Dates, amounts, currency, VAT
+  and numbers are looked up in the document they came from, and the country counts only when the
+  document bears it out; what does not hold is marked `check`. An invoice belongs to the month it
+  is dated, whenever its mail came. Photos and scans are not read, and the answer names every mail
+  with something in it that was not. It needs a chat model: the server's, or the one in your own Ailloy config. Without one
   the agent gets the mails and reads them itself.
 - **Receipts as files, ready to file.** `save=zip` (and the card's "Download all") gives all of them
   in one file, named `2026-11-03_Supplier_1495.00.pdf`, with the list as `receipts.csv`.
@@ -23,6 +24,14 @@ All notable changes to this project will be documented in this file.
   folder gets none unless asked. On your own computer it needs WeasyPrint; without it you get a
   self-contained web page.
 - A card with the receipts, where the app draws pidge's cards: Show, Download and Download all.
+
+### Fixed
+
+- A mail whose attachments could not be listed for a moment was kept as a mail without any. It is
+  asked for again, and `mail_read` says so.
+- An id (`m12`) for an old mail found by a search stopped working at the next sync. It now lasts
+  a day.
+- A search at Microsoft 365 that asks for more than 100 mails gets them.
 
 ## [3.10.1] - 2026-12-15
 

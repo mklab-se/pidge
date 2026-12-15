@@ -76,6 +76,10 @@ pub struct Receipt {
     pub return_by: Option<NaiveDate>,
     /// The attachment it was read from; `None` is the mail itself.
     pub source: Option<String>,
+    /// Its file name: some mail services give an attachment a new id each
+    /// time they are asked.
+    #[serde(default)]
+    pub source_name: Option<String>,
     /// What could not be found in the text or does not add up.
     pub check: Vec<String>,
 }
@@ -85,9 +89,29 @@ pub struct Receipt {
 pub struct Reading {
     pub schema: u32,
     pub receipts: Vec<Receipt>,
-    /// Attachments that could not be read (a photo, a locked file).
+    /// Documents nobody here can read: scans, files too large or too many.
     pub unreadable: Vec<String>,
+    /// Attached pictures: of a receipt, or of anything else.
+    #[serde(default)]
+    pub pictures: Vec<String>,
+    /// Read only in part, for their length.
+    #[serde(default)]
+    pub partly: Vec<String>,
+    /// Documents that could not be converted this time.
+    #[serde(default)]
+    pub failed: Vec<String>,
     pub read_at: DateTime<Utc>,
+}
+
+impl Reading {
+    /// Whether it can be used: made with today's form, and not waiting for
+    /// another try at a document.
+    pub fn holds(&self) -> bool {
+        const TRY_AGAIN_MINUTES: i64 = 60;
+        self.schema == SCHEMA_VERSION
+            && (self.failed.is_empty()
+                || Utc::now() - self.read_at < chrono::Duration::minutes(TRY_AGAIN_MINUTES))
+    }
 }
 
 /// A text the model read: the mail (no id) or one of its attachments.
@@ -212,7 +236,7 @@ pub fn schema() -> Value {
 
 /// Longest value kept from the model.
 const VALUE_CHARS: usize = 120;
-const MAX_PER_MAIL: usize = 20;
+pub const MAX_PER_MAIL: usize = 50;
 
 /// What the reader is given: every source in an element of its own.
 pub(crate) fn letter(sources: &[Source]) -> String {
@@ -230,66 +254,117 @@ pub(crate) fn letter(sources: &[Source]) -> String {
         .collect()
 }
 
-/// The model's answer as receipts, each checked against what it read.
-pub fn accept(answer: &Value, sources: &[Source]) -> Vec<Receipt> {
+/// The model's answer as receipts, each checked against what it read: a
+/// value the text does not bear out is kept and named in `check`, never
+/// passed off as certain. `received` is the day the mail came.
+pub fn accept(answer: &Value, sources: &[Source], received: NaiveDate) -> Vec<Receipt> {
     answer
         .get("receipts")
         .and_then(Value::as_array)
         .map(|list| {
             list.iter()
                 .take(MAX_PER_MAIL)
-                .filter_map(|r| accept_one(r, sources))
+                .filter_map(|r| accept_one(r, sources, received))
                 .collect()
         })
         .unwrap_or_default()
 }
 
-fn accept_one(r: &Value, sources: &[Source]) -> Option<Receipt> {
+fn accept_one(r: &Value, sources: &[Source], received: NaiveDate) -> Option<Receipt> {
     let field = |name: &str| -> Option<String> {
         let s = r.get(name)?.as_str()?;
         let s: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
         (!s.is_empty() && !s.eq_ignore_ascii_case("null"))
             .then(|| s.chars().take(VALUE_CHARS).collect())
     };
-    let date = |name: &str| field(name).and_then(|d| d.parse::<NaiveDate>().ok());
     let kind: DocType = serde_json::from_value(r.get("type")?.clone()).ok()?;
-    let source = usize::try_from(r.get("source")?.as_u64()?)
-        .ok()
-        .and_then(|i| sources.get(i))?;
+    let mut check: Vec<String> = Vec::new();
+    let source = r
+        .get("source")
+        .and_then(Value::as_u64)
+        .and_then(|i| sources.get(usize::try_from(i).ok()?));
     // An invoice's mail may say what the PDF does not (how it was paid), so
     // a value may be in either; another attachment's does not count.
-    let text = match sources.first() {
-        Some(mail) if source.id.is_some() => format!("{}\n{}", source.text, mail.text),
-        _ => source.text.clone(),
+    let text = match (source, sources.first()) {
+        (Some(s), Some(mail)) if s.id.is_some() => format!("{}\n{}", s.text, mail.text),
+        (Some(s), _) => s.text.clone(),
+        (None, _) => {
+            check.push("which document".into());
+            let all: Vec<&str> = sources.iter().map(|s| s.text.as_str()).collect();
+            all.join("\n")
+        }
     };
-    let (amounts, plain) = (amounts_in(&text), squeeze(&text));
-    let mut check = Vec::new();
+    let (amounts, plain, lower) = (amounts_in(&text), squeeze(&text), text.to_lowercase());
+
+    let supplier = field("supplier").unwrap_or_else(|| "supplier not stated".into());
+    if !plain.contains(&squeeze(&supplier)) {
+        check.push("supplier".into());
+    }
+
+    // 3/11 is March or November: the one nearer the day the mail came is
+    // believed, and the other is told apart.
+    let days = dates_in(&text);
+    let far = |d: NaiveDate| (d - received).num_days().abs();
+    let mut dated = |name: &str, label: &str| -> Option<NaiveDate> {
+        let d = field(name)?.parse::<NaiveDate>().ok()?;
+        let borne_out = days
+            .iter()
+            .any(|(x, other)| *x == d && other.is_none_or(|o| far(d) <= far(o)));
+        if !borne_out {
+            check.push(label.into());
+        }
+        Some(d)
+    };
+    let (date, paid) = (dated("date", "date"), dated("paid", "paid"));
+    let (due, return_by) = (dated("due", "due"), dated("return_by", "return by"));
+    if date.is_none() && paid.is_none() {
+        check.push("date".into());
+    }
 
     let credit = kind == DocType::CreditNote;
     let signed = |m: i64| if credit { -m.abs() } else { m };
     let total = field("total").as_deref().and_then(money);
-    match total {
-        None => check.push("total".to_string()),
-        Some(t) if !amounts.contains(&t.abs()) => check.push("total".into()),
-        Some(_) => {}
+    if total.is_none_or(|t| !amounts.contains(&t.abs()) || !is_a_sum(&text, t.abs())) {
+        check.push("total".into());
     }
+    let currency = field("currency")
+        .map(|c| c.to_ascii_uppercase())
+        .filter(|c| c.len() == 3 && c.chars().all(|x| x.is_ascii_uppercase()));
+    if total.is_some()
+        && currency
+            .as_deref()
+            .is_none_or(|c| !names_currency(&lower, c))
+    {
+        check.push("currency".into());
+    }
+
     let vat = field("vat").as_deref().and_then(money);
     let vat_rate = field("vat_rate").as_deref().and_then(money);
-    if let Some(v) = vat.filter(|v| *v != 0) {
-        let fits = match (total, vat_rate) {
-            (Some(t), Some(rate)) => {
-                let t = i128::from(t.abs());
-                let rate = i128::from(rate.abs());
-                let expected = t * rate / (10_000 + rate);
-                (i128::from(v.abs()) - expected).abs() <= 100.max(expected / 100)
-            }
-            (Some(t), None) => v.abs() < t.abs(),
-            _ => true,
-        };
-        if !amounts.contains(&v.abs()) || !fits {
-            check.push("VAT".into());
+    let vat_holds = match vat.filter(|v| *v != 0) {
+        Some(v) => {
+            let fits = match (total, vat_rate) {
+                (Some(t), Some(rate)) => {
+                    let t = i128::from(t.abs());
+                    let rate = i128::from(rate.abs());
+                    let expected = t * rate / (10_000 + rate);
+                    (i128::from(v.abs()) - expected).abs() <= 100.max(expected / 100)
+                }
+                (Some(t), None) => v.abs() < t.abs(),
+                _ => true,
+            };
+            amounts.contains(&v.abs()) && fits
         }
+        // "No VAT", or nothing said of it, where the text shows some.
+        None => !shows_vat(&lower, total) && !(vat.is_some() && vat_rate.is_some_and(|r| r != 0)),
+    };
+    if !vat_holds {
+        check.push("VAT".into());
     }
+    let reverse_charge = r.get("reverse_charge").and_then(Value::as_bool) == Some(true);
+    if reverse_charge && !REVERSE_CHARGE.iter().any(|w| lower.contains(w)) {
+        check.push("reverse charge".into());
+    }
+
     let vat_number = field("vat_number").map(|v| squeeze(&v));
     if let Some(v) = &vat_number
         && (v.len() < 6 || !plain.contains(v.as_str()))
@@ -305,15 +380,25 @@ fn accept_one(r: &Value, sources: &[Source]) -> Option<Receipt> {
     // The country needs the address it was taken from, or the VAT number.
     let verified_vat = vat_number
         .as_deref()
-        .filter(|_| !check.iter().any(|c| c == "VAT number"));
+        .filter(|_| !check.iter().any(|c| c == "VAT number"))
+        .and_then(vat_country);
+    let address = field("supplier_address").filter(|a| {
+        let a = squeeze(a);
+        a.len() >= 6 && plain.contains(&a)
+    });
     let country = field("country")
         .map(|c| c.to_ascii_uppercase())
         .filter(|c| c.len() == 2 && c.chars().all(|x| x.is_ascii_uppercase()))
-        .filter(|c| {
-            let address = field("supplier_address").map(|a| squeeze(&a));
-            address.is_some_and(|a| a.len() >= 6 && plain.contains(&a))
-                || verified_vat.and_then(vat_country) == Some(c.as_str())
-        });
+        .filter(|c| address.is_some() || verified_vat == Some(c.as_str()));
+    if let Some(c) = &country
+        && verified_vat != Some(c.as_str())
+        && !address
+            .as_deref()
+            .is_some_and(|a| names_country(a, c) || written_as_in(a, c, &lower))
+    {
+        // Worked out from a town, at best.
+        check.push("country".into());
+    }
 
     let lines = r
         .get("lines")
@@ -328,28 +413,260 @@ fn accept_one(r: &Value, sources: &[Source]) -> Option<Receipt> {
         .unwrap_or_default();
     Some(Receipt {
         kind,
-        supplier: field("supplier")?,
+        supplier,
         country,
         vat_number,
-        date: date("date"),
-        due: date("due"),
-        paid: date("paid"),
+        date,
+        due,
+        paid,
         what: field("what").unwrap_or_default(),
         lines,
         total: total.map(signed),
-        currency: field("currency")
-            .map(|c| c.to_ascii_uppercase())
-            .filter(|c| c.len() == 3 && c.chars().all(|x| x.is_ascii_uppercase())),
+        currency,
         vat: vat.map(signed),
         vat_rate,
-        reverse_charge: r.get("reverse_charge").and_then(Value::as_bool) == Some(true),
+        reverse_charge,
         number,
         order: field("order"),
         payment: field("payment"),
-        return_by: date("return_by"),
-        source: source.id.clone(),
+        return_by,
+        source: source.and_then(|s| s.id.clone()),
+        source_name: source.and_then(|s| s.id.as_ref().map(|_| s.name.clone())),
         check,
     })
+}
+
+const REVERSE_CHARGE: [&str; 9] = [
+    "reverse charge",
+    "reverse-charge",
+    "omvänd",
+    "omvendt",
+    "steuerschuldnerschaft",
+    "autoliquidation",
+    "inversione contabile",
+    "btw verlegd",
+    "accounted for by the recipient",
+];
+
+/// Whether `amount` is written as money somewhere: with decimals, beside a
+/// currency, or on a line about a sum. A year or a house number is not.
+fn is_a_sum(text: &str, amount: i64) -> bool {
+    static MONEY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)\d[.,]\d{2}(?:\D|$)|\d\s*(?:kr|:-|€|£|\$|[a-z]{3}\b)|(?:€|£|\$|\b[a-z]{3})\s*\d|total|summa|belopp|betal|amount|gesamt|betrag|montant|importe|paid",
+        )
+        .expect("a valid pattern")
+    });
+    text.lines()
+        .any(|l| MONEY.is_match(l) && amounts_in(l).contains(&amount))
+}
+
+/// Whether a line about VAT shows an amount of it, other than the total.
+fn shows_vat(lower: &str, total: Option<i64>) -> bool {
+    static VAT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"\b(?:moms|vat|mwst|ust|tva|iva|btw)\b[^\n\d]{0,20}(?:\d{1,2}(?:[.,]\d{1,2})?\s*%)?[^\n\d%]{0,20}(\d[\d .,\u{a0}]*[.,]\d{2})(?:\D|$)",
+        )
+        .expect("a valid pattern")
+    });
+    VAT.captures_iter(lower)
+        .filter_map(|c| money(&c[1]))
+        .any(|v| v != 0 && total.is_none_or(|t| v < t.abs()))
+}
+
+fn names_currency(lower: &str, code: &str) -> bool {
+    static KR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:\b|\d)kr\b|\d:-").expect("a valid pattern"));
+    let code_written = lower.contains(&code.to_lowercase());
+    code_written
+        || match code {
+            "SEK" | "NOK" | "DKK" => KR.is_match(lower) || lower.contains("kronor"),
+            "EUR" => lower.contains('€'),
+            "GBP" => lower.contains('£'),
+            "USD" | "CAD" | "AUD" | "SGD" | "NZD" | "HKD" => lower.contains('$'),
+            "JPY" | "CNY" => lower.contains('¥'),
+            "INR" => lower.contains('₹'),
+            "PLN" => lower.contains("zł"),
+            "CZK" => lower.contains("kč"),
+            _ => false,
+        }
+}
+
+/// Whether an address is written as they are in the country, which a domestic
+/// one seldom names.
+fn written_as_in(address: &str, code: &str, lower: &str) -> bool {
+    static SE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b\d{3} ?\d{2} \p{L}").expect("a valid pattern"));
+    static US: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b[A-Z]{2},? \d{5}\b").expect("a valid pattern"));
+    static GB: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b[A-Z]{1,2}\d[A-Z\d]? \d[A-Z]{2}\b").expect("a valid pattern")
+    });
+    match code {
+        "SE" => {
+            SE.is_match(address)
+                && [
+                    "moms",
+                    "kvitto",
+                    "faktura",
+                    "org.nr",
+                    "orgnr",
+                    "beställning",
+                ]
+                .iter()
+                .any(|w| lower.contains(w))
+        }
+        "US" => US.is_match(address),
+        "GB" => GB.is_match(address),
+        _ => false,
+    }
+}
+
+/// Whether an address names the country, in English or its own language.
+fn names_country(address: &str, code: &str) -> bool {
+    const OWN: &[(&str, &[&str])] = &[
+        ("SE", &["sverige"]),
+        ("NO", &["norge"]),
+        ("DK", &["danmark"]),
+        ("FI", &["suomi"]),
+        ("DE", &["deutschland"]),
+        ("AT", &["österreich"]),
+        ("CH", &["schweiz", "suisse", "svizzera"]),
+        ("NL", &["nederland", "the netherlands"]),
+        ("BE", &["belgië", "belgique"]),
+        ("ES", &["españa"]),
+        ("IT", &["italia"]),
+        ("PL", &["polska"]),
+        ("US", &["united states", "usa", "u.s.a", " us"]),
+        (
+            "GB",
+            &["united kingdom", "england", "scotland", "wales", " uk"],
+        ),
+        ("CZ", &["czech republic", "česk"]),
+    ];
+    let a = address.to_lowercase();
+    a.contains(&country_name(code).to_lowercase())
+        || a.split(|c: char| !c.is_alphanumeric())
+            .any(|w| w == code.to_lowercase())
+        || OWN
+            .iter()
+            .filter(|(c, _)| *c == code)
+            .any(|(_, names)| names.iter().any(|n| a.contains(n)))
+}
+
+/// Every day a text can be said to name, each with the other day the same
+/// figures can mean (3/11: 11 March or 3 November).
+fn dates_in(text: &str) -> Vec<(NaiveDate, Option<NaiveDate>)> {
+    static FIGURES: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\b((?:19|20)\d{2})[-/. ]{0,2}(\d{1,2})[-/. ]{0,2}(\d{1,2})\b|\b(\d{1,2})[-/. ]{1,2}(\d{1,2})[-/. ]{1,2}(\d{4}|\d{2})\b|\b(\d{2})-?(\d{2})-?(\d{2})\b")
+            .expect("a valid pattern")
+    });
+    static WORDS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(\d{1,2})(?:st|nd|rd|th|er|:e|\.)?[\s-]*(?:of |de |den )?(\p{L}{3,10})\.?,?[\s-]*(?:de |del )?(\d{4}|\d{2})\b|\b(\p{L}{3,10})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b")
+            .expect("a valid pattern")
+    });
+    let ymd = |y: &str, m: u32, d: &str| -> Option<NaiveDate> {
+        let year: i32 = y.parse().ok()?;
+        let year = if y.len() == 2 { 2000 + year } else { year };
+        NaiveDate::from_ymd_opt(year, m, d.parse().ok()?)
+    };
+    let mut out = Vec::new();
+    for c in FIGURES.captures_iter(text) {
+        let g = |i: usize| c.get(i).map_or("", |m| m.as_str());
+        let n = |i: usize| g(i).parse::<u32>().unwrap_or(0);
+        if c.get(1).is_some() {
+            out.extend(ymd(g(1), n(2), g(3)).map(|d| (d, None)));
+        } else if c.get(4).is_some() {
+            let (a, b) = (ymd(g(6), n(5), g(4)), ymd(g(6), n(4), g(5)));
+            // With dots the day always comes first.
+            let b = b.filter(|_| !g(0).contains('.'));
+            out.extend(a.map(|d| (d, b.filter(|o| *o != d))));
+            out.extend(b.map(|d| (d, a.filter(|o| *o != d))));
+            // 26.11.03
+            if g(6).len() == 2 && g(4).len() == 2 {
+                out.extend(ymd(g(4), n(5), g(6)).map(|d| (d, a.filter(|o| *o != d))));
+            }
+        } else {
+            out.extend(ymd(g(7), n(8), g(9)).map(|d| (d, None)));
+        }
+    }
+    for c in WORDS.captures_iter(text) {
+        let g = |i: usize| c.get(i).map_or("", |m| m.as_str());
+        let (d, m, y) = if c.get(1).is_some() {
+            (g(1), g(2), g(3))
+        } else {
+            (g(5), g(4), g(6))
+        };
+        if let Some(m) = month(m) {
+            out.extend(ymd(y, m, d).map(|d| (d, None)));
+        }
+    }
+    out
+}
+
+/// The number of a month by its name, in the languages invoices come in.
+fn month(name: &str) -> Option<u32> {
+    const STARTS: [(&str, u32); 37] = [
+        ("jan", 1),
+        ("ene", 1),
+        ("gen", 1),
+        ("feb", 2),
+        ("fév", 2),
+        ("fev", 2),
+        ("mar", 3),
+        ("mär", 3),
+        ("mrz", 3),
+        ("maa", 3),
+        ("apr", 4),
+        ("avr", 4),
+        ("abr", 4),
+        ("maj", 5),
+        ("may", 5),
+        ("mai", 5),
+        ("mei", 5),
+        ("mag", 5),
+        ("jun", 6),
+        ("giu", 6),
+        ("juin", 6),
+        ("jul", 7),
+        ("juil", 7),
+        ("lug", 7),
+        ("aug", 8),
+        ("aoû", 8),
+        ("aou", 8),
+        ("ago", 8),
+        ("sep", 9),
+        ("set", 9),
+        ("oct", 10),
+        ("okt", 10),
+        ("ott", 10),
+        ("nov", 11),
+        ("dec", 12),
+        ("dez", 12),
+        ("déc", 12),
+    ];
+    let name = name.to_lowercase();
+    if name.starts_with("dic") {
+        return Some(12);
+    }
+    STARTS
+        .iter()
+        .find(|(s, _)| name.starts_with(s))
+        .map(|(_, m)| *m)
+}
+
+/// Whether a text can hold a purchase at all: an amount of money and a word
+/// for one. Saves asking the model about mail that only came up in a search.
+pub fn may_hold_purchase(text: &str) -> bool {
+    static MONEY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\d\s*(?:kr\b|:-|€|£|\$|sek\b|eur\b|usd\b|gbp\b|nok\b|dkk\b|chf\b)|(?:€|£|\$|\bsek|\beur|\busd|\bgbp|\bnok|\bdkk|\bchf)\s*\d")
+            .expect("a valid pattern")
+    });
+    static WORD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)kvitto|faktur|receipt|invoice|order|beställning|bokning|booking|total|summa|belopp|betal|paid|payment|charged|moms|\bvat\b")
+            .expect("a valid pattern")
+    });
+    MONEY.is_match(text) && WORD.is_match(text)
 }
 
 /// Letters and digits only, upper case: how values are compared with text.
@@ -645,6 +962,8 @@ pub struct Found {
     /// The day the mail came, where the user is.
     pub received: NaiveDate,
     pub deleted: bool,
+    /// Which of the mail's receipts it is.
+    pub part: usize,
     pub receipt: Receipt,
 }
 
@@ -669,18 +988,58 @@ pub struct Purchase {
 /// How far an order confirmation can be from its invoice.
 const SAME_PURCHASE_DAYS: i64 = 14;
 
+impl Purchase {
+    /// Whether it belongs to the days from `since` up to `before`. Where the
+    /// date is in doubt, any day it can be counts: better listed with a
+    /// remark than missing.
+    pub fn within(&self, since: Option<NaiveDate>, before: Option<NaiveDate>) -> bool {
+        let fits = |d: NaiveDate| since.is_none_or(|s| d >= s) && before.is_none_or(|b| d < b);
+        std::iter::once(&self.main)
+            .chain(
+                self.also
+                    .iter()
+                    .filter(|o| o.receipt.kind == self.main.receipt.kind),
+            )
+            .any(|f| {
+                fits(f.day()) || (f.receipt.check.iter().any(|c| c == "date") && fits(f.received))
+            })
+    }
+}
+
 /// Mails about one purchase, made one.
 pub fn merge(mut found: Vec<Found>) -> Vec<Purchase> {
     // Invoices first: confirmations and reminders then find theirs.
     found.sort_by_key(|f| (f.receipt.kind.rank(), f.day()));
     let mut out: Vec<Purchase> = Vec::new();
-    for f in found {
+    for mut f in found {
         let same = out.iter().position(|p| {
             std::iter::once(&p.main)
                 .chain(&p.also)
-                .any(|o| same_number(o, &f))
+                .any(|o| same_number(o, &f) || same_copy(o, &f))
         });
         if let Some(i) = same {
+            let main = &mut out[i].main;
+            if main.receipt.kind == f.receipt.kind {
+                if main.receipt.total != f.receipt.total
+                    || main.receipt.currency != f.receipt.currency
+                {
+                    // One number, two sums: which is right is not for a
+                    // program to say, so both are shown.
+                    f.receipt
+                        .check
+                        .push(format!("same number as {}, other total", main.handle));
+                    main.receipt
+                        .check
+                        .push(format!("same number as {}, other total", f.handle));
+                    out.push(Purchase::of(f));
+                    continue;
+                }
+                if main.day() != f.day() {
+                    main.receipt
+                        .check
+                        .push(format!("{} says {}", f.handle, f.day()));
+                }
+            }
             out[i].also.push(f);
             continue;
         }
@@ -695,14 +1054,20 @@ pub fn merge(mut found: Vec<Found>) -> Vec<Purchase> {
                 out[i].also.push(f);
                 out[i].by_amount = true;
             }
-            None => out.push(Purchase {
-                main: f,
-                also: Vec::new(),
-                by_amount: false,
-            }),
+            None => out.push(Purchase::of(f)),
         }
     }
     out
+}
+
+impl Purchase {
+    fn of(main: Found) -> Self {
+        Self {
+            main,
+            also: Vec::new(),
+            by_amount: false,
+        }
+    }
 }
 
 fn same_number(a: &Found, b: &Found) -> bool {
@@ -721,10 +1086,25 @@ fn same_number(a: &Found, b: &Found) -> bool {
     if x.number.is_some() && y.number.is_some() && eq(&x.number, &y.number) {
         return true;
     }
-    // One order can be invoiced in parts: those are different purchases.
+    // One order can be invoiced in parts: those are different purchases. An
+    // invoice and a receipt for the same sum are one.
     let order = |r: &Receipt| r.kind == DocType::OrderConfirmation;
-    (order(x) || order(y))
+    let paid = x.kind != y.kind && x.total.is_some() && x.total == y.total;
+    (order(x) || order(y) || paid)
         && (eq(&x.order, &y.order) || eq(&x.order, &y.number) || eq(&x.number, &y.order))
+}
+
+/// The same receipt sent to two of the user's mailboxes, without a number to
+/// tell it by.
+fn same_copy(a: &Found, b: &Found) -> bool {
+    let (x, y) = (&a.receipt, &b.receipt);
+    a.account != b.account
+        && x.kind == y.kind
+        && x.number.is_none()
+        && y.number.is_none()
+        && x.total.is_some()
+        && (x.total, &x.currency, x.date, &x.order) == (y.total, &y.currency, y.date, &y.order)
+        && same_supplier(&x.supplier, &y.supplier)
 }
 
 fn same_amount(p: &Purchase, f: &Found) -> bool {
@@ -841,7 +1221,7 @@ pub(crate) mod tests {
         f
     }
 
-    const TEXT: &str = "Example Hosting AB\nTestgatan 1\n111 22 Stockholm\nFaktura F-1001\n\
+    const TEXT: &str = "Example Hosting AB\nTestgatan 1\n111 22 Stockholm\nFaktura F-1001 Datum 2026-11-03\n\
         Momsreg.nr SE 556000-0000 01\nWebbhotell 12 man\nMoms 25 % 299,00\nAtt betala 1 495,00 kr";
 
     fn sources(text: &str) -> Vec<Source> {
@@ -853,7 +1233,11 @@ pub(crate) mod tests {
     }
 
     fn one(with: Value) -> Receipt {
-        accept(&json!({ "receipts": [form(with)] }), &sources(TEXT)).remove(0)
+        accept(&json!({ "receipts": [form(with)] }), &sources(TEXT), came()).remove(0)
+    }
+
+    fn came() -> NaiveDate {
+        "2026-11-04".parse().unwrap()
     }
 
     fn found(handle: &str, day: &str, with: Value) -> Found {
@@ -865,6 +1249,7 @@ pub(crate) mod tests {
             message: handle.into(),
             received: day.parse().unwrap(),
             deleted: false,
+            part: 0,
             receipt: one(with),
         }
     }
@@ -906,6 +1291,106 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn nothing_is_certain_that_the_text_does_not_bear_out() {
+        for (with, check) in [
+            (json!({ "currency": "USD" }), "currency"),
+            (json!({ "vat": "0", "vat_rate": null }), "VAT"),
+            (json!({ "vat": "0" }), "VAT"),
+            (json!({ "vat": null, "vat_rate": null }), "VAT"),
+            (json!({ "country": "US" }), "country"),
+            (json!({ "date": "2026-03-11" }), "date"),
+            (json!({ "date": null }), "date"),
+            (json!({ "reverse_charge": true }), "reverse charge"),
+            (json!({ "supplier": null }), "supplier"),
+            // The house number and the street.
+            (
+                json!({ "total": "1.00", "vat": null, "vat_rate": null }),
+                "total",
+            ),
+        ] {
+            let r = one(with.clone());
+            assert!(r.check.iter().any(|c| c == check), "{with}: {:?}", r.check);
+        }
+    }
+
+    #[test]
+    fn a_date_of_figures_is_the_one_near_the_mail() {
+        let read = |text: &str, date: &str| {
+            let text = TEXT.replace("2026-11-03", text);
+            let answer = json!({ "receipts": [form(json!({ "date": date }))] });
+            accept(&answer, &sources(&text), came()).remove(0).check
+        };
+        for text in [
+            "03/11/2026",
+            "11/03/2026",
+            "3.11.2026",
+            "3 november 2026",
+            "Nov 3, 2026",
+            "den 3 nov. 2026",
+            "20261103",
+            "261103",
+            "03.11.26",
+            "3rd November 2026",
+        ] {
+            assert_eq!(read(text, "2026-11-03"), Vec::<String>::new(), "{text}");
+            assert_eq!(read(text, "2026-03-11"), ["date"], "{text}");
+        }
+    }
+
+    #[test]
+    fn with_dots_the_day_comes_first() {
+        let days = dates_in("Fakturadatum 12.11.2026");
+        assert_eq!(days, [("2026-11-12".parse().unwrap(), None)]);
+    }
+
+    #[test]
+    fn one_number_with_two_sums_is_two_rows_to_check() {
+        let p = merge(vec![
+            found("m1", "2026-11-03", json!({})),
+            found("m2", "2026-10-01", json!({ "total": "299.00" })),
+        ]);
+        assert_eq!(p.len(), 2);
+        assert!(p.iter().all(|p| {
+            p.main
+                .receipt
+                .check
+                .iter()
+                .any(|c| c.contains("same number as"))
+        }));
+    }
+
+    #[test]
+    fn a_copy_with_another_date_does_not_move_a_receipt_out_of_its_month() {
+        let p = merge(vec![
+            found("m1", "2026-11-03", json!({})),
+            found("m2", "2026-10-01", json!({})),
+        ]);
+        assert_eq!(p.len(), 1);
+        let day = |d: &str| d.parse().ok();
+        assert!(p[0].within(day("2026-11-01"), day("2026-12-01")));
+        assert!(
+            p[0].main
+                .receipt
+                .check
+                .iter()
+                .any(|c| c == "m1 says 2026-11-03")
+        );
+    }
+
+    #[test]
+    fn an_invoice_and_the_receipt_for_it_are_one_by_their_order() {
+        let p = merge(vec![
+            found("m1", "2026-11-03", json!({ "order": "O-7" })),
+            found(
+                "m2",
+                "2026-11-04",
+                json!({ "type": "receipt", "number": null, "order": "O-7" }),
+            ),
+        ]);
+        assert_eq!(p.len(), 1);
+    }
+
+    #[test]
     fn what_is_not_in_the_text_is_marked() {
         assert_eq!(one(json!({ "total": "1595.00" })).check[0], "total");
         assert_eq!(one(json!({ "total": null })).check, ["total"]);
@@ -938,6 +1423,7 @@ pub(crate) mod tests {
                 "total": "10.00", "vat": null, "vat_rate": null, "number": null,
             }))] }),
             &sources(text),
+            came(),
         )
         .remove(0);
         assert_eq!(r.place(), "Ireland (EU), with a VAT number in Sweden");
@@ -962,7 +1448,7 @@ pub(crate) mod tests {
             Source {
                 id: Some("f2".into()),
                 name: "b.pdf".into(),
-                text: "Faktura F-1002 Total 10,00".into(),
+                text: "Example Hosting AB 2026-11-03 Faktura F-1002 Total 10,00 SEK".into(),
             },
         ];
         let answer = json!({ "receipts": [
@@ -971,12 +1457,14 @@ pub(crate) mod tests {
             form(json!({ "source": 2, "type": "none" })),
             form(json!({ "source": 9 })),
         ] });
-        let r = accept(&answer, &sources);
-        assert_eq!(r.len(), 2);
+        let r = accept(&answer, &sources, came());
+        assert_eq!(r.len(), 3);
+        // Which document is not known: kept, and said.
+        assert_eq!(r[2].check, ["which document"]);
         assert_eq!(r[0].source.as_deref(), Some("f1"));
         // The first invoice's VAT number is not the second's.
         assert_eq!(r[1].check, ["VAT number"]);
-        assert!(accept(&json!("nonsense"), &sources).is_empty());
+        assert!(accept(&json!("nonsense"), &sources, came()).is_empty());
     }
 
     #[test]
@@ -1132,7 +1620,7 @@ pub(crate) mod tests {
                 });
             }
             let answer = reader.read(&letter(&sources)).await.unwrap();
-            let got: Vec<String> = accept(&answer, &sources)
+            let got: Vec<String> = accept(&answer, &sources, "2026-11-30".parse().unwrap())
                 .iter()
                 .map(|r| {
                     format!(

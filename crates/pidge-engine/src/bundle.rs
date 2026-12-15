@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::ctx::{FileRef, User, What};
 use crate::error::{OpError, OpResult};
-use crate::receipts::{self, Purchase};
+use crate::ops::mail_receipts::attachment_names;
+use crate::receipts::{self, Purchase, Receipt};
+use pidge_core::Attachment;
 
 /// Most receipts in one zip file.
 pub(crate) const MAX_FILES: usize = 100;
@@ -24,6 +26,9 @@ const MINUTES: i64 = 60;
 struct Bundle {
     entries: Vec<Entry>,
     csv: String,
+    /// What the list may lack.
+    #[serde(default)]
+    gaps: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,17 +46,14 @@ impl User {
         let f = &p.main;
         let name = |ext: &str| f.receipt.file_name(f.day(), ext);
         let mail = self.message(&f.account, &f.message).await?;
-        if let Some(id) = &f.receipt.source {
-            let att = mail
-                .attachments
-                .iter()
-                .find(|a| a.id == *id)
+        if f.receipt.source.is_some() {
+            let att = source(&mail.attachments, &f.receipt)
                 .ok_or_else(|| OpError::not_found(format!("the attachment of {}", f.handle)))?;
             let ext = att.name.rsplit_once('.').map_or("pdf", |(_, e)| e);
             return Ok(FileRef {
                 account: f.account.clone(),
                 message: f.message.clone(),
-                what: What::Attachment { id: id.clone() },
+                what: What::Attachment { id: att.id.clone() },
                 name: name(ext),
                 content_type: att.content_type.clone(),
                 size: att.size_bytes,
@@ -76,6 +78,7 @@ impl User {
         self: &Arc<Self>,
         purchases: &[Purchase],
         name: &str,
+        gaps: &[String],
     ) -> OpResult<FileRef> {
         if purchases.len() > MAX_FILES {
             return Err(OpError::usage(format!(
@@ -90,12 +93,13 @@ impl User {
             let mail = self.message(&f.account, &f.message).await?;
             let (what, ext) = match &f.receipt.source {
                 Some(id) => {
-                    let att = mail.attachments.iter().find(|a| a.id == *id);
+                    let att = source(&mail.attachments, &f.receipt);
                     size += att.map_or(0, |a| a.size_bytes);
                     let ext = att
                         .and_then(|a| a.name.rsplit_once('.'))
                         .map_or("pdf", |(_, e)| e);
-                    (What::Attachment { id: id.clone() }, ext)
+                    let id = att.map_or(id, |a| &a.id).clone();
+                    (What::Attachment { id }, ext)
                 }
                 None => {
                     let pictures = self.wants_pictures(&f.account, &f.message);
@@ -116,6 +120,7 @@ impl User {
         let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
         let bundle = Bundle {
             csv: receipts::csv(purchases, &names),
+            gaps: gaps.to_vec(),
             entries,
         };
         let id = format!("{:032x}", rand::random::<u128>());
@@ -194,18 +199,37 @@ impl User {
             // Excel takes a CSV file for UTF-8 only with this mark.
             zip.write_all("\u{feff}".as_bytes())?;
             zip.write_all(bundle.csv.as_bytes())?;
+            let mut text = String::new();
             if !missing.is_empty() {
-                zip.start_file("MISSING.txt", options)?;
-                let text = format!(
-                    "These could not be fetched. Ask for the file again, or open them in the mail.\r\n\r\n{}\r\n",
+                text.push_str(&format!(
+                    "These could not be fetched. Ask for the file again, or open them in the mail.\r\n\r\n{}\r\n\r\n",
                     missing.join("\r\n")
-                );
+                ));
+            }
+            for gap in &bundle.gaps {
+                text.push_str(&format!("{gap}\r\n"));
+            }
+            if !text.is_empty() {
+                zip.start_file("MISSING.txt", options)?;
                 zip.write_all(text.as_bytes())?;
             }
             Ok(zip.finish()?.into_inner())
         };
         zipped().map_err(|e| OpError::internal(format!("could not make the zip file: {e}")))
     }
+}
+
+/// The document a receipt was read from. Some mail services give it a new id
+/// each time, and then its name tells.
+fn source<'a>(attachments: &'a [Attachment], r: &Receipt) -> Option<&'a Attachment> {
+    let id = r.source.as_ref()?;
+    attachments.iter().find(|a| a.id == *id).or_else(|| {
+        let name = r.source_name.as_ref()?;
+        let at = attachment_names(attachments)
+            .iter()
+            .position(|n| n == name)?;
+        attachments.get(at)
+    })
 }
 
 fn too_large() -> OpError {

@@ -16,6 +16,7 @@ RUN cargo build --release --locked -p pidge-mcp \
  && strip target/release/pidge-mcp
 
 FROM python:3.13-slim-bookworm
+COPY deploy/azure/fonts.conf /etc/fonts/local.conf
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 \

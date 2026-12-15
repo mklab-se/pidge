@@ -27,6 +27,9 @@ use serde::{Deserialize, Serialize};
 /// Bump when the schema changes: an older database is dropped and rebuilt
 /// (it is a cache).
 const SCHEMA_VERSION: i64 = 2;
+/// How long what a search found stays, though it is older than the index
+/// goes: its handle has just been told to someone.
+const FOUND_HOURS: i64 = 24;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -717,6 +720,15 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let mut ids = Vec::new();
+        let now = Utc::now();
+        let until = now + chrono::Duration::hours(FOUND_HOURS);
+        let keep = |id: &str, i: &MailItem| {
+            tx.execute(
+                "INSERT INTO docs (kind, id, updated_at, expires_at, json) VALUES ('found', ?1, ?2, ?3, '1') \
+                 ON CONFLICT(kind, id) DO UPDATE SET expires_at = excluded.expires_at",
+                params![format!("{}|{id}", i.account), ts(now), ts(until)],
+            )
+        };
         for i in items {
             let known: Option<(String, bool)> = tx
                 .query_row(
@@ -732,6 +744,7 @@ impl Store {
                     if found && id == i.id {
                         Self::upsert_in(&tx, i, true)?;
                     }
+                    keep(&id, i)?;
                     ids.push(id);
                 }
                 None => {
@@ -748,6 +761,7 @@ impl Store {
                     });
                     if !stale {
                         Self::upsert_in(&tx, i, true)?;
+                        keep(&i.id, i)?;
                         ids.push(i.id.clone());
                     }
                 }
@@ -858,11 +872,17 @@ impl Store {
         Ok(())
     }
 
-    /// Drop messages received before `cutoff` (the window moved on).
+    /// Drop messages received before `cutoff` (the window moved on), but not
+    /// what a search found lately.
     pub fn prune_before(&self, cutoff: DateTime<Utc>) -> StoreResult<usize> {
         Ok(self
             .conn()
-            .execute("DELETE FROM messages WHERE received_at < ?1", [ts(cutoff)])?)
+            .execute(
+                "DELETE FROM messages WHERE received_at < ?1 AND NOT EXISTS (\
+                 SELECT 1 FROM docs WHERE kind = 'found' AND docs.id = messages.account || '|' || messages.id \
+                 AND expires_at > ?2)",
+                [ts(cutoff), ts(Utc::now())],
+            )?)
     }
 
     /// Forget a mailbox entirely (signed out).
@@ -2197,6 +2217,23 @@ mod tests {
             s.adopt_found(&[stale, old, filed]).unwrap(),
             vec!["O".to_string(), "F".to_string()]
         );
+    }
+
+    #[test]
+    fn what_a_search_found_lately_outlives_the_window() {
+        let s = Store::in_memory().unwrap();
+        let ago = |id, days: i64| {
+            let mut i = item("me@x.se", id, Folder::Archive, "a@b.se", "x", 0);
+            i.received_at = Utc::now() - chrono::Duration::days(days);
+            i
+        };
+        let (old, older) = (ago("A", 400), ago("B", 500));
+        s.upsert_items(std::slice::from_ref(&older)).unwrap();
+        s.adopt_found(std::slice::from_ref(&old)).unwrap();
+        let cutoff = Utc::now() - chrono::Duration::days(1);
+        s.prune_before(cutoff).unwrap();
+        assert!(s.get(&old.account, "A").unwrap().is_some());
+        assert!(s.get(&older.account, "B").unwrap().is_none());
     }
 
     #[test]
