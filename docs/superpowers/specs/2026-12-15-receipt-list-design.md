@@ -1,6 +1,6 @@
 # Receipt list
 
-Status: draft, awaiting approval, 2026-12-15
+Status: approved 2026-12-15
 
 ## Why
 
@@ -135,9 +135,18 @@ selectable.
   2026-12-15 in the server's base image on the two mail fixtures and a made-up receipt: at most
   0.2 s and about 100 MB of memory each, with 116 MB added to the image. Old table attributes need
   `presentational_hints`.
-- Pictures inside the mail are included. Remote pictures are not fetched, so a logo may be missing:
-  fetching would tell the sender that the mail was opened, and let a mail make the server call
-  addresses of its choosing. The renderer's own fetching is replaced by one that refuses everything.
+- Pictures inside the mail are included, and so are remote ones such as logos: a PDF is only made
+  when the user asks for it, mostly of a mail that matters from a sender they trust.
+  `pictures=false` (`--no-pictures`) leaves the remote ones out. Mail in the junk folder gets none
+  unless `pictures=true` is given. The answer says when pictures were left out or could not be
+  fetched. A missing picture never stops the PDF.
+- Pidge fetches the pictures itself before the conversion, so the renderer still has no network: its
+  own fetching is replaced by one that refuses everything. Rules: `https` (and `http` upgraded to
+  it), only public addresses, checked after the name lookup, with the connection made to the address
+  that was checked, and again for each redirect (at most 3); no cookies, referrer or user details;
+  only PNG, JPEG, GIF and WebP, judged by content; at most 40 pictures, 5 MB each, 20 MB and 10 s in
+  all. Pictures declared as 1 or 2 pixels are trackers and are skipped.
+- Fetching can tell the sender that the mail was opened. The tool description says so.
 - It runs like `markitdown`: scrubbed environment, its own work folder, time, memory and output
   limits, at most two at once.
 - Locally it uses WeasyPrint when installed, as with `markitdown`. Without it the mail is saved as
