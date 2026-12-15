@@ -267,6 +267,16 @@ resource activityContainer 'Microsoft.Storage/storageAccounts/blobServices/conta
   }
 }
 
+// What has been read from receipts, one JSON blob per user, so that a release
+// does not read (and pay for) them again.
+resource receiptsContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
+  parent: blobService
+  name: 'receipts'
+  properties: {
+    publicAccess: 'None'
+  }
+}
+
 resource prefsWriter 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   name: guid(storage.id, identity.id, roleStorageBlobDataContributor)
   scope: storage
@@ -361,6 +371,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (!empty(image)) {
             { name: 'PIDGE_MCP_LOG_FORMAT', value: 'json' }
             { name: 'PIDGE_MCP_PREFS_URL', value: '${storage.properties.primaryEndpoints.blob}prefs' }
             { name: 'PIDGE_MCP_ACTIVITY_URL', value: '${storage.properties.primaryEndpoints.blob}activity' }
+            { name: 'PIDGE_MCP_RECEIPTS_URL', value: '${storage.properties.primaryEndpoints.blob}receipts' }
             // The index is a cache rebuilt from the mailboxes: local disk is enough.
             { name: 'PIDGE_MCP_INDEX_DIR', value: '/tmp/pidge-index' }
           ], googleEnv, aiEnv)
@@ -409,6 +420,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (!empty(image)) {
     prefsWriter
     prefsContainer
     activityContainer
+    receiptsContainer
   ]
 }
 

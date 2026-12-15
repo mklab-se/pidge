@@ -125,6 +125,11 @@ pub struct EngineConfig {
     pub index_dir: PathBuf,
     pub prefs: PrefsBackend,
     pub activity: ActivityBackend,
+    /// What has been read from each user's receipts: a blob per user
+    /// (`PIDGE_MCP_RECEIPTS_URL`, e.g.
+    /// `https://<account>.blob.core.windows.net/receipts`), or files
+    /// (development; default `<temp>/pidge-receipts`).
+    pub receipts: PrefsBackend,
     /// A Google Cloud "Web application" OAuth client whose redirect URI is
     /// `<public url>/callback/google`. `PIDGE_GOOGLE_CLIENT_ID` and
     /// `PIDGE_GOOGLE_CLIENT_SECRET`; Gmail mailboxes cannot be connected
@@ -139,6 +144,7 @@ impl Default for EngineConfig {
             index_dir: tmp.join("pidge-index"),
             prefs: PrefsBackend::Dir(tmp.join("pidge-prefs")),
             activity: ActivityBackend::Dir(tmp.join("pidge-activity")),
+            receipts: PrefsBackend::Dir(tmp.join("pidge-receipts")),
             google: None,
         }
     }
@@ -331,6 +337,16 @@ impl Config {
                 bail!("PIDGE_MCP_ACTIVITY_URL must use https");
             }
             engine.activity = ActivityBackend::Blob(url);
+        }
+        if let Some(url) = vars.get("PIDGE_MCP_RECEIPTS_URL").filter(|v| !v.is_empty()) {
+            let url: Url = url
+                .trim_end_matches('/')
+                .parse()
+                .context("PIDGE_MCP_RECEIPTS_URL must be an absolute URL")?;
+            if url.scheme() != "https" {
+                bail!("PIDGE_MCP_RECEIPTS_URL must use https");
+            }
+            engine.receipts = PrefsBackend::Blob(url);
         }
         engine.google = match (
             vars.get("PIDGE_GOOGLE_CLIENT_ID").filter(|v| !v.is_empty()),
@@ -626,6 +642,31 @@ mod tests {
             err.to_string().contains("yaml"),
             "error should name the bad value: {err}"
         );
+    }
+
+    #[test]
+    fn readings_go_to_the_named_container_over_https_only() {
+        let mut vars = base_map();
+        vars.insert(
+            "PIDGE_MCP_RECEIPTS_URL".to_string(),
+            "https://acct.blob.core.windows.net/receipts/".to_string(),
+        );
+        let cfg = Config::from_map(&vars).unwrap();
+        assert_eq!(
+            cfg.engine.receipts,
+            PrefsBackend::Blob(
+                "https://acct.blob.core.windows.net/receipts"
+                    .parse()
+                    .unwrap()
+            )
+        );
+
+        vars.insert(
+            "PIDGE_MCP_RECEIPTS_URL".to_string(),
+            "http://acct.blob.core.windows.net/receipts".to_string(),
+        );
+        let err = Config::from_map(&vars).unwrap_err();
+        assert!(err.to_string().contains("PIDGE_MCP_RECEIPTS_URL"), "{err}");
     }
 
     #[test]

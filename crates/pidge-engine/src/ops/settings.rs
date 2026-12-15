@@ -283,6 +283,7 @@ async fn mailboxes(
             let address = p.address().to_string();
             let text = user.host.disconnect(&address).await?;
             user.store.forget_account(&address)?;
+            user.forget_readings(&address).await;
             Ok(Some(Output::text(text)))
         }
         "ai" => Ok(Some(Output::text(user.host.ai_setup().await?))),

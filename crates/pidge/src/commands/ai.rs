@@ -33,6 +33,14 @@ pub fn client() -> Option<ailloy::Client> {
     ailloy::Client::for_capability("eval").ok()
 }
 
+/// The user's chat model, which reads receipts, when there is one.
+pub fn chat_client() -> Option<ailloy::Client> {
+    if !config_tui::is_ai_active("pidge") {
+        return None;
+    }
+    ailloy::Client::for_capability("chat").ok()
+}
+
 /// Asks the eval model pidge uses one question about `message` (or a made-up
 /// receipt) and prints the answer and the node that gave it, so a failover
 /// to a fallback node shows.

@@ -21,6 +21,8 @@ use tokio::sync::{Mutex, Notify, mpsc};
 
 use crate::error::{ErrorKind, OpError, OpResult};
 use crate::prefs::{Prefs, PrefsStore};
+use crate::readings::{MemoryReadings, Readings, ReadingsStore};
+use crate::receipts::ReceiptReader;
 
 /// Which kind of frontend is running the engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,6 +158,12 @@ pub struct User {
     prefs: Mutex<Option<Prefs>>,
     providers: RwLock<Vec<Arc<dyn Provider>>>,
     ai: RwLock<Option<Arc<ailloy::Client>>>,
+    /// Reads receipts (a chat model), when there is one.
+    reader: RwLock<Option<Arc<dyn ReceiptReader>>>,
+    readings_store: RwLock<Arc<dyn ReadingsStore>>,
+    pub(crate) readings: Mutex<Option<Readings>>,
+    /// Receipts being read right now: a second call does not read them too.
+    pub(crate) reading_now: std::sync::Mutex<std::collections::HashSet<String>>,
     worker: Worker,
     /// One sync per mailbox at a time.
     pub(crate) sync_locks: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
@@ -206,6 +214,10 @@ impl User {
             prefs: Mutex::new(None),
             providers: RwLock::new(providers),
             ai: RwLock::new(None),
+            reader: RwLock::new(None),
+            readings_store: RwLock::new(Arc::new(MemoryReadings::default())),
+            readings: Mutex::new(None),
+            reading_now: Default::default(),
             worker: Worker::new(frontend),
             sync_locks: std::sync::Mutex::new(HashMap::new()),
             queue_lock: Mutex::new(()),
@@ -413,6 +425,32 @@ impl User {
         self.ai.read().ok().and_then(|a| a.clone())
     }
 
+    /// The chat model that reads receipts.
+    pub fn set_reader(&self, reader: Option<Arc<dyn ReceiptReader>>) {
+        if let Ok(mut r) = self.reader.write() {
+            *r = reader;
+        }
+    }
+
+    pub(crate) fn reader(&self) -> Option<Arc<dyn ReceiptReader>> {
+        self.reader.read().ok().and_then(|r| r.clone())
+    }
+
+    /// Where what is read from receipts is kept (in memory until set).
+    pub fn set_readings(&self, store: Arc<dyn ReadingsStore>) {
+        *self
+            .readings_store
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = store;
+    }
+
+    pub(crate) fn readings_store(&self) -> Arc<dyn ReadingsStore> {
+        self.readings_store
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
     // ---- prefs ------------------------------------------------------------
 
     /// The preferences; the defaults while they cannot be read (never kept,
@@ -463,6 +501,24 @@ impl User {
             }
             let granted = wanted.min(PER_DAY.saturating_sub(p.ai.asked));
             p.ai.asked += granted;
+            granted
+        })
+        .await
+        .map_or(0, |n| n as usize)
+    }
+
+    /// Receipts that may still be read today, out of `n`; counted as read.
+    pub(crate) async fn receipt_allowance(&self, n: usize) -> usize {
+        const PER_DAY: u32 = 200;
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        let wanted = u32::try_from(n).unwrap_or(u32::MAX);
+        self.update_prefs(|p| {
+            if p.ai.receipts_day != today {
+                p.ai.receipts_day = today;
+                p.ai.receipts = 0;
+            }
+            let granted = wanted.min(PER_DAY.saturating_sub(p.ai.receipts));
+            p.ai.receipts += granted;
             granted
         })
         .await

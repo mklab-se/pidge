@@ -104,6 +104,9 @@ pub struct AppState {
     pub ai_endpoint: Option<String>,
     /// The server's own AI (`Config::ai`), for users without their own key.
     pub server_ai: Option<Arc<ailloy::Client>>,
+    /// The server's chat model, which reads receipts. For every user: a key
+    /// of their own covers decision models only.
+    pub server_chat: Option<Arc<ailloy::Client>>,
     /// Sign-in address → instants of that user's downloads in the last hour.
     pub downloads: Mutex<HashMap<String, Vec<Instant>>>,
     /// Bounds concurrent markitdown runs to [`CONVERSION_SLOTS`].
@@ -126,18 +129,18 @@ pub struct AppState {
 
 pub type SharedState = Arc<AppState>;
 
-/// The eval client of the server's AI config, its fallbacks behind it; a
-/// failover shows in the log.
-fn server_ai(config: &ailloy::config::Config) -> Option<Arc<ailloy::Client>> {
-    match ailloy::Client::for_capability_in(config, "eval") {
+/// The client of the server's AI config for one capability, its fallbacks
+/// behind it; a failover shows in the log.
+fn server_ai(config: &ailloy::config::Config, capability: &str) -> Option<Arc<ailloy::Client>> {
+    match ailloy::Client::for_capability_in(config, capability) {
         Ok(client) => {
-            tracing::info!(nodes = ?client.node_ids(), "server AI ready");
+            tracing::info!(capability, nodes = ?client.node_ids(), "server AI ready");
             Some(Arc::new(client.on_failover(|n| {
                 tracing::warn!(notice = ?n, "server AI failed over");
             })))
         }
         Err(e) => {
-            tracing::error!(error = %e, "server AI could not be set up");
+            tracing::error!(capability, error = %e, "server AI could not be set up");
             None
         }
     }
@@ -166,9 +169,11 @@ impl AppState {
         token_backend: Arc<SecretTokenBackend>,
         secrets: SharedSecrets,
     ) -> Self {
-        let server_ai = config.ai.as_ref().and_then(server_ai);
+        let ai = |capability| config.ai.as_ref().and_then(|c| server_ai(c, capability));
+        let (eval, chat) = (ai("eval"), ai("chat"));
         Self {
-            server_ai,
+            server_ai: eval,
+            server_chat: chat,
             config,
             signer,
             graph: Arc::new(graph),

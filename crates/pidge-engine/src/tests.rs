@@ -16,7 +16,7 @@ use crate::prefs::MemoryPrefs;
 use crate::registry;
 
 #[derive(Default)]
-struct Fake {
+pub(crate) struct Fake {
     mail: Mutex<Vec<MailItem>>,
     events: Mutex<Vec<Event>>,
     applied: Mutex<Vec<(Vec<String>, MailChange)>>,
@@ -583,7 +583,7 @@ fn inbox() -> Vec<MailItem> {
     ]
 }
 
-async fn setup() -> (Arc<User>, Arc<Fake>) {
+pub(crate) async fn setup() -> (Arc<User>, Arc<Fake>) {
     let fake = Arc::new(Fake::default());
     *fake.mail.lock().unwrap() = inbox();
     let user = User::new(

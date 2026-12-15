@@ -14,8 +14,10 @@ use pidge_client::auth::{AuthClient, LocalBackend, TokenStore};
 use pidge_client::{GraphClient, GraphProvider};
 use pidge_core::provider::{Provider, ProviderKind};
 use pidge_core::{Attachment, Config};
+use pidge_engine::receipts::AiReader;
 use pidge_engine::{
-    AccountInfo, FilePrefs, Frontend, Host, OpError, OpResult, Prefs, PrefsStore, User,
+    AccountInfo, FilePrefs, FileReadings, Frontend, Host, OpError, OpResult, Prefs, PrefsStore,
+    User,
 };
 use pidge_store::Store;
 
@@ -90,6 +92,12 @@ pub async fn open_user(frontend: Frontend) -> Result<Arc<User>> {
     {
         user.set_ai(Some(Arc::new(ai)));
     }
+    if std::env::var_os("PIDGE_NO_AI").is_none()
+        && let Some(chat) = crate::commands::ai::chat_client()
+    {
+        user.set_reader(Some(Arc::new(AiReader(Arc::new(chat)))));
+    }
+    user.set_readings(Arc::new(FileReadings::new(config_path("receipts.json")?)));
     user.prepare().await;
     Ok(user)
 }

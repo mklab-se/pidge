@@ -3,7 +3,7 @@
 //! lose. Locally a file next to `config.yaml`; hosted, a blob per user.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -33,30 +33,42 @@ impl FilePrefs {
 #[async_trait]
 impl PrefsStore for FilePrefs {
     async fn load(&self) -> Result<Option<Prefs>, String> {
-        match tokio::fs::read_to_string(&self.path).await {
-            Ok(s) => serde_json::from_str(&s)
-                .map(Some)
-                .map_err(|e| format!("{}: {e}", self.path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(format!("{}: {e}", self.path.display())),
-        }
+        read_json(&self.path).await
     }
 
     async fn save(&self, prefs: &Prefs) -> Result<(), String> {
-        if let Some(dir) = self.path.parent() {
-            tokio::fs::create_dir_all(dir)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
-        let json = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
-        let tmp = self.path.with_extension("json.tmp");
-        tokio::fs::write(&tmp, json)
+        write_json(&self.path, prefs).await
+    }
+}
+
+/// A JSON file's content; `None` when there is no file.
+pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> Result<Option<T>, String> {
+    match tokio::fs::read_to_string(path).await {
+        Ok(s) => serde_json::from_str(&s)
+            .map(Some)
+            .map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Replace a JSON file in one step.
+pub(crate) async fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        tokio::fs::create_dir_all(dir)
             .await
             .map_err(|e| e.to_string())?;
-        tokio::fs::rename(&tmp, &self.path)
-            .await
-            .map_err(|e| e.to_string())
     }
+    let json = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    tokio::fs::write(&tmp, json)
+        .await
+        .map_err(|e| e.to_string())?;
+    tokio::fs::rename(&tmp, path)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Preferences kept in memory only (tests).
@@ -250,6 +262,12 @@ pub struct AiState {
     /// Questions asked that day.
     #[serde(default)]
     pub asked: u32,
+    /// The day `receipts` counts.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub receipts_day: String,
+    /// Receipts read that day.
+    #[serde(default)]
+    pub receipts: u32,
 }
 
 /// Everything durable about one user.

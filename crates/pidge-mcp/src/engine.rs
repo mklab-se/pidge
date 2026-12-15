@@ -19,7 +19,11 @@ use pidge_core::Attachment;
 use pidge_core::provider::{Provider, ProviderKind};
 use pidge_engine::mcp::UserSource;
 use pidge_engine::prefs::{Category, Example, Prefs, PrefsStore};
-use pidge_engine::{AccountInfo, ErrorKind, FilePrefs, Frontend, Host, OpError, OpResult, User};
+use pidge_engine::receipts::AiReader;
+use pidge_engine::{
+    AccountInfo, ErrorKind, FilePrefs, FileReadings, Frontend, Host, OpError, OpResult, Readings,
+    ReadingsStore, User,
+};
 use pidge_store::Store;
 use rmcp::RoleServer;
 use rmcp::service::RequestContext;
@@ -135,7 +139,13 @@ impl Engines {
                     PrefsBackend::Dir(dir) => Arc::new(FilePrefs::new(
                         dir.join(format!("{}.json", user_hash_long(&key))),
                     )),
-                    PrefsBackend::Blob(url) => Arc::new(BlobPrefs::new(url.clone(), &key)?),
+                    PrefsBackend::Blob(url) => Arc::new(BlobJson::new(url, &key, "preferences")?),
+                };
+                let readings: Arc<dyn ReadingsStore> = match &cfg.receipts {
+                    PrefsBackend::Dir(dir) => Arc::new(FileReadings::new(
+                        dir.join(format!("{}.json", user_hash_long(&key))),
+                    )),
+                    PrefsBackend::Blob(url) => Arc::new(BlobJson::new(url, &key, "receipts")?),
                 };
                 seed_prefs(prefs.as_ref(), &record).await;
                 let activity = match &cfg.activity {
@@ -150,6 +160,10 @@ impl Engines {
                     activity,
                 });
                 let user = User::new(user_hash(&key), store, prefs, providers, host);
+                user.set_readings(readings);
+                if let Some(chat) = &state.server_chat {
+                    user.set_reader(Some(Arc::new(AiReader(chat.clone()))));
+                }
                 user.prepare().await;
                 user.record(pidge_engine::activity::start_line()).await;
                 pidge_engine::sync::keep(&user);
@@ -306,25 +320,21 @@ async fn seed_prefs(store: &dyn PrefsStore, record: &UserRecord) {
     let _ = store.save(&p).await;
 }
 
-/// Preferences in an Azure Blob container, one blob per user, written with
-/// the server's managed identity.
-pub struct BlobPrefs {
+/// A JSON value per user in an Azure Blob container (preferences, receipt
+/// readings), written with the server's managed identity.
+pub struct BlobJson {
     url: url::Url,
+    /// What it holds, for errors.
+    what: &'static str,
     credential: Arc<dyn azure_core::credentials::TokenCredential>,
     http: reqwest::Client,
 }
 
-impl BlobPrefs {
-    pub fn new(container: url::Url, signin: &str) -> Result<Self> {
-        let url: url::Url = format!(
-            "{}/{}.json",
-            container.as_str().trim_end_matches('/'),
-            user_hash_long(signin)
-        )
-        .parse()
-        .context("blob url")?;
+impl BlobJson {
+    pub fn new(container: &url::Url, signin: &str, what: &'static str) -> Result<Self> {
         Ok(Self {
-            url,
+            url: user_blob(container, signin)?,
+            what,
             credential: crate::secrets::azure_credential()?,
             http: reqwest::Client::new(),
         })
@@ -337,11 +347,8 @@ impl BlobPrefs {
             .map(|t| t.token.secret().to_string())
             .map_err(|e| format!("storage token: {e}"))
     }
-}
 
-#[async_trait]
-impl PrefsStore for BlobPrefs {
-    async fn load(&self) -> Result<Option<Prefs>, String> {
+    async fn get<T: serde::de::DeserializeOwned>(&self) -> Result<Option<T>, String> {
         let resp = self
             .http
             .get(self.url.clone())
@@ -358,12 +365,12 @@ impl PrefsStore for BlobPrefs {
                     .map(Some)
                     .map_err(|e| e.to_string())
             }
-            s => Err(format!("preferences store answered {s}")),
+            s => Err(format!("{} store answered {s}", self.what)),
         }
     }
 
-    async fn save(&self, prefs: &Prefs) -> Result<(), String> {
-        let body = serde_json::to_vec(prefs).map_err(|e| e.to_string())?;
+    async fn put<T: serde::Serialize + Sync>(&self, value: &T) -> Result<(), String> {
+        let body = serde_json::to_vec(value).map_err(|e| e.to_string())?;
         let resp = self
             .http
             .put(self.url.clone())
@@ -379,10 +386,42 @@ impl PrefsStore for BlobPrefs {
             Ok(())
         } else {
             Err(format!(
-                "preferences store answered {}",
+                "{} store answered {}",
+                self.what,
                 resp.status().as_u16()
             ))
         }
+    }
+}
+
+/// The user's own blob in a container, named by hash.
+fn user_blob(container: &url::Url, signin: &str) -> Result<url::Url> {
+    format!(
+        "{}/{}.json",
+        container.as_str().trim_end_matches('/'),
+        user_hash_long(signin)
+    )
+    .parse()
+    .context("blob url")
+}
+
+#[async_trait]
+impl PrefsStore for BlobJson {
+    async fn load(&self) -> Result<Option<Prefs>, String> {
+        self.get().await
+    }
+    async fn save(&self, prefs: &Prefs) -> Result<(), String> {
+        self.put(prefs).await
+    }
+}
+
+#[async_trait]
+impl ReadingsStore for BlobJson {
+    async fn load(&self) -> Result<Option<Readings>, String> {
+        self.get().await
+    }
+    async fn save(&self, readings: &Readings) -> Result<(), String> {
+        self.put(readings).await
     }
 }
 
@@ -799,6 +838,20 @@ impl UserSource for HttpSource {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn each_user_has_a_blob_of_their_own_named_without_their_address() {
+        let container = "https://acct.blob.core.windows.net/receipts"
+            .parse()
+            .unwrap();
+        let (a, b) = (
+            super::user_blob(&container, JANE).unwrap(),
+            super::user_blob(&container, WORK).unwrap(),
+        );
+        assert_ne!(a, b);
+        assert!(a.as_str().starts_with(container.as_str()));
+        assert!(!a.as_str().contains("jane"), "{a}");
+    }
+
     use crate::test_support::{JANE, ToolHarness, WORK, access_token, fresh_tokens};
     use crate::users::{MailboxRecord, UserStore};
 

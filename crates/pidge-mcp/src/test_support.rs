@@ -248,6 +248,7 @@ pub(crate) fn test_state(
             index_dir: secrets_dir.join("index"),
             prefs: PrefsBackend::Dir(secrets_dir.join("prefs")),
             activity: crate::config::ActivityBackend::Dir(secrets_dir.join("activity")),
+            receipts: PrefsBackend::Dir(secrets_dir.join("receipts")),
             google: None,
         },
     };
