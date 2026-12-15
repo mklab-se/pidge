@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.10.1] - 2026-12-15
+
+### Fixed
+
+- The release itself: 3.10.0 reached crates.io and the hosted server but has no downloads and no
+  Homebrew update, because GitHub's Windows build machines lacked `unzip`. Pidge is the same.
+
 ## [3.10.0] - 2026-12-15
 
 ### Added
