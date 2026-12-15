@@ -120,7 +120,7 @@ version changes. Disconnecting a mailbox deletes its readings.
   shown inline, always sent as `application/pdf` with `nosniff`; other files download.
 - **A receipt that is the mail itself** is made into a PDF (see below), with the same Show, Download
   and file name as any other.
-- **Download all** is a zip with the files and a CSV of the list, at most 100 receipts and 100 MB.
+- **Download all** is a zip with the files and a CSV of the list, at most 100 receipts and 50 MB.
   Locally it is a folder in Downloads.
 - Links are made when a button is pressed, so a card left open does not hold expired ones. They
   carry the same checks as `/dl`: owner, mailbox, sign-out and hourly limit.
@@ -133,7 +133,7 @@ selectable.
 
 - The server image gets WeasyPrint: HTML and CSS to PDF, no browser, no scripts. Tried on
   2026-12-15 in the server's base image on the two mail fixtures and a made-up receipt: at most
-  0.2 s and about 100 MB of memory each, with 116 MB added to the image. Old table attributes need
+  0.2 s and about 50 MB of memory each, with 116 MB added to the image. Old table attributes need
   `presentational_hints`.
 - Pictures inside the mail are included, and so are remote ones such as logos: a PDF is only made
   when the user asks for it, mostly of a mail that matters from a sender they trust.

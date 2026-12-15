@@ -420,15 +420,23 @@ impl User {
     /// The bytes of a file: what a link to it opens.
     pub async fn file(&self, account: &str, message: &str, what: &What) -> OpResult<Vec<u8>> {
         match what {
-            What::Attachment { id } => {
-                let provider = self.provider(account)?;
-                let _turn = self.lane(account).await;
-                Ok(provider.attachment_bytes(message, id).await?)
-            }
+            What::Attachment { id } => self.attachment(account, message, id).await,
+            What::Bundle { id } => self.bundle_bytes(id).await,
             What::Mail { pictures } => {
                 Ok(self.mail_pdf(account, message, *pictures).await?.bytes())
             }
         }
+    }
+
+    pub(crate) async fn attachment(
+        &self,
+        account: &str,
+        message: &str,
+        id: &str,
+    ) -> OpResult<Vec<u8>> {
+        let provider = self.provider(account)?;
+        let _turn = self.lane(account).await;
+        Ok(provider.attachment_bytes(message, id).await?)
     }
 
     /// Hand a file to the user, as this frontend does.

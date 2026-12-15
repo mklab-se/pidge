@@ -32,6 +32,7 @@ pub const PRESS_TOOL: &str = "pidge_card";
 /// The tools whose answers come with a card.
 pub const TOOLS: &[&str] = &[
     "mail_inbox",
+    "mail_receipts",
     "mail_act",
     "mail_draft",
     "mail_send",
@@ -72,6 +73,17 @@ pub fn card(tool: &str, out: &Output, press: Option<&Press>) -> Option<Value> {
     };
     if let Some(d) = deck {
         return Some(json!({ "kind": "deck", "data": d, "press": press_json }));
+    }
+    if tool == "mail_receipts" {
+        // With what the card asked for (files), or a list to draw.
+        let rows = out.data.get("receipts").and_then(Value::as_array);
+        return if out.data.get("files").is_some() {
+            Some(json!({ "kind": "files", "data": out.data }))
+        } else if rows.is_some_and(|r| !r.is_empty()) {
+            Some(json!({ "kind": "receipts", "data": out.data }))
+        } else {
+            None
+        };
     }
     if tool == "mail_draft" && out.data.get("body").is_some() {
         return Some(json!({ "kind": "draft", "data": out.data, "press": press_json }));
@@ -129,6 +141,25 @@ mod tests {
         assert!(!html.contains("__VERSION__"));
         assert!(!html.contains('\u{2014}'));
         assert!(html.contains(CARD_INTENT), "the card names its own calls");
+    }
+
+    #[test]
+    fn receipts_are_drawn_and_files_open_only_when_asked_for() {
+        let list = Output::new("x", json!({ "receipts": [{ "id": "m1" }] }));
+        assert_eq!(
+            card("mail_receipts", &list, None).unwrap()["kind"],
+            "receipts"
+        );
+        let none = Output::new("x", json!({ "receipts": [] }));
+        assert!(card("mail_receipts", &none, None).is_none());
+        let files = Output::new("x", json!({ "files": [{ "url": "u" }] }));
+        assert_eq!(
+            card("mail_receipts", &files, None).unwrap()["kind"],
+            "files"
+        );
+        let html = html();
+        assert!(html.contains("ui/open-link"));
+        assert!(!html.contains("window.open") && !html.contains("href"));
     }
 
     #[test]

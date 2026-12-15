@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use pidge_engine::mail_pdf::{MAX_HTML, Page, RENDERED};
+use pidge_engine::mail_pdf::{self, MAX_HTML, Page, RENDERED};
 use tokio::process::Command;
 
 use crate::markitdown::{ConvertError, WorkDir, limit_resources, scrub_environment};
@@ -71,10 +71,32 @@ pub async fn check(python: &Path, from: &Path, to: &Path) -> Result<usize, Strin
     let html = tokio::fs::read_to_string(from)
         .await
         .map_err(|e| format!("cannot read {}: {e}", from.display()))?;
-    let page = Page {
-        html,
-        pictures: Vec::new(),
+    let who = |name: &str, address: &str| pidge_core::MessageFrom {
+        name: name.into(),
+        address: address.into(),
     };
+    let now = chrono::Utc::now();
+    let mail = pidge_core::FullMessage {
+        account: "jane@example.com".into(),
+        id: "1".into(),
+        conversation_id: String::new(),
+        from: who("Example Shop", "shop@example.com"),
+        to: vec![who("Jane Doe", "jane@example.com")],
+        cc: Vec::new(),
+        bcc: Vec::new(),
+        subject: "A check of pidge's PDF".into(),
+        received_at: now,
+        sent_at: now,
+        is_read: true,
+        body_content_type: pidge_core::BodyContentType::Html,
+        body_content: html,
+        has_attachments: false,
+        flag_status: pidge_core::FlagStatus::NotFlagged,
+        is_invite: false,
+        event_id: None,
+        is_draft: false,
+    };
+    let page = mail_pdf::page(&mail, &[], chrono_tz::Europe::Stockholm, Vec::new());
     let pdf = render(python, &page, RENDER_TIMEOUT)
         .await
         .map_err(|e| e.to_string())?;

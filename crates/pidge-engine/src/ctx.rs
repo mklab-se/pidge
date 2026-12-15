@@ -55,6 +55,10 @@ pub enum What {
     Mail {
         pictures: bool,
     },
+    /// Several receipts in one zip file, by its name in the user's index.
+    Bundle {
+        id: String,
+    },
 }
 
 /// A file to hand over, by where it is found rather than by its bytes.

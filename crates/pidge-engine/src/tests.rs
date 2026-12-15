@@ -38,6 +38,8 @@ pub(crate) struct Fake {
     gets: Mutex<usize>,
     /// The names of the files each draft was written with, in order.
     draft_files: Mutex<Vec<Vec<String>>>,
+    /// Attachments that are gone.
+    lost: Mutex<Vec<String>>,
     /// Attachments by message, besides those of `a1`.
     files: Mutex<Vec<(String, Attachment)>>,
     /// Attachments fetched from the mailbox.
@@ -315,6 +317,9 @@ impl Provider for Fake {
     }
     async fn attachment_bytes(&self, _id: &str, a: &str) -> ProviderResult<Vec<u8>> {
         *self.attachment_reads.lock().unwrap() += 1;
+        if self.lost.lock().unwrap().iter().any(|l| l == a) {
+            return Err(ProviderError::NotFound(a.into()));
+        }
         Ok(a.as_bytes().to_vec())
     }
     async fn create_draft(&self, spec: &DraftSpec) -> ProviderResult<Draft> {
@@ -3473,6 +3478,96 @@ mod receipts {
             "{}",
             out.text
         );
+    }
+
+    #[tokio::test]
+    async fn a_receipt_is_handed_over_named_to_be_filed() {
+        let (user, _, _) = november(reader()).await;
+        call(&user, "mail_receipts", november_call()).await.unwrap();
+        // The attachment, and a receipt that is only a mail.
+        for (mail, name) in [
+            ("c1", "2026-11-09_Sample_Cloud_Ltd_212.40."),
+            ("x1", "2026-11-21_Demo_Software_Inc_18.00.html"),
+        ] {
+            let args = json!({ "ids": [handle_of(&user, mail)], "save": "file" });
+            let out = call(&user, "mail_receipts", args).await.unwrap();
+            assert!(out.text.contains(name), "{}", out.text);
+            assert_eq!(out.data["files"].as_array().unwrap().len(), 1);
+        }
+        let args = json!({ "ids": ["m1"], "save": "print" });
+        assert!(call(&user, "mail_receipts", args).await.is_err());
+    }
+
+    /// The names and contents of a zip file made from November.
+    async fn zipped(user: &Arc<User>) -> Vec<(String, String)> {
+        use std::io::Read;
+        let mut args = november_call();
+        args["save"] = json!("zip");
+        call(user, "mail_receipts", args).await.unwrap();
+        let id = user.store.latest_doc::<Value>("bundle").unwrap().unwrap().0;
+        let what = crate::ctx::What::Bundle { id };
+        let bytes = user.file("", "", &what).await.unwrap();
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        (0..zip.len())
+            .map(|i| {
+                let mut f = zip.by_index(i).unwrap();
+                let mut raw = Vec::new();
+                f.read_to_end(&mut raw).unwrap();
+                (
+                    f.name().unwrap().to_string(),
+                    String::from_utf8_lossy(&raw).into(),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn all_of_a_month_is_one_file_with_the_list() {
+        let (user, _, _) = november(reader()).await;
+        let files = zipped(&user).await;
+        assert_eq!(files.len(), 4, "{files:?}");
+        let (_, csv) = files.iter().find(|(n, _)| n == "receipts.csv").unwrap();
+        assert!(csv.contains("2026-11-09_Sample_Cloud_Ltd_212.40."), "{csv}");
+        assert_eq!(csv.trim_end().lines().count(), 4, "{csv}");
+    }
+
+    #[tokio::test]
+    async fn equal_names_are_two_files_and_a_lost_one_is_named() {
+        let same = |number: &str| form(json!({ "number": number, "order": null }));
+        let (user, fake, _) = november(Reader {
+            answers: vec![("F-1001", same("F-1001")), ("F-1002", same("F-1002"))],
+            ..Default::default()
+        })
+        .await;
+        fake.bodies.lock().unwrap()[1].1 = HOSTING.replace("F-1001", "F-1002");
+        let names: Vec<String> = zipped(&user).await.into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert!(
+            names.iter().any(|n| n.contains("1495.00 (2).")),
+            "{names:?}"
+        );
+
+        let (user, fake, _) = november(reader()).await;
+        call(&user, "mail_receipts", november_call()).await.unwrap();
+        fake.lost.lock().unwrap().push("pdf".into());
+        let files = zipped(&user).await;
+        let (_, lost) = files.iter().find(|(n, _)| n == "MISSING.txt").unwrap();
+        assert!(lost.contains("Sample_Cloud"), "{lost}");
+    }
+
+    #[tokio::test]
+    async fn no_zip_file_of_half_a_list() {
+        let (user, _, _) = november(Reader {
+            slow: Some(std::time::Duration::from_secs(40)),
+            ..reader()
+        })
+        .await;
+        call(&user, "mail_find", json!({})).await.unwrap();
+        tokio::time::pause();
+        let mut args = november_call();
+        args["save"] = json!("zip");
+        let out = call(&user, "mail_receipts", args).await.unwrap();
+        assert!(out.text.contains("No file yet"), "{}", out.text);
     }
 
     #[tokio::test]

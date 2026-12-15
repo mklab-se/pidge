@@ -46,10 +46,15 @@ pub async fn download(State(state): State<SharedState>, Path(token): Path<String
     // …and the mailbox among the ones they still own, as long as they
     // haven't signed out everywhere since the link was minted (a user with
     // no record is at generation 0 and owns nothing).
+    let bundle = matches!(claims.what, Some(What::Bundle { .. }));
     let account = match state.users.load(&signin).await {
         Ok(Some(record)) if record.token_generation != claims.r#gen => {
             return refuse("signed out");
         }
+        // Several receipts in one file, from any of the user's mailboxes: it
+        // is looked up in their own index, and each file in it through their
+        // own engine.
+        Ok(Some(_)) if bundle => Some(String::new()),
         Ok(Some(record)) => record
             .mailboxes
             .into_iter()
@@ -61,12 +66,14 @@ pub async fn download(State(state): State<SharedState>, Path(token): Path<String
         return refuse("mailbox not owned");
     };
     // The mailbox's own record must name the user too, as for every tool.
-    match state.token_backend.owner_of(&account).await {
-        Ok(Some(owner)) if !owner.eq_ignore_ascii_case(&signin) => {
-            return refuse("mailbox owned by another user");
+    if !bundle {
+        match state.token_backend.owner_of(&account).await {
+            Ok(Some(owner)) if !owner.eq_ignore_ascii_case(&signin) => {
+                return refuse("mailbox owned by another user");
+            }
+            Ok(_) => {}
+            Err(_) => return refuse("user store unavailable"),
         }
-        Ok(_) => {}
-        Err(_) => return refuse("user store unavailable"),
     }
     // The error is not logged: Graph failures can name the mailbox.
     // Through the user's engine: it holds only mailboxes the user owns, and
@@ -75,7 +82,7 @@ pub async fn download(State(state): State<SharedState>, Path(token): Path<String
         Ok(user) => user,
         Err(_) => return refuse("user store unavailable"),
     };
-    if engine.provider(&account).is_err() {
+    if !bundle && engine.provider(&account).is_err() {
         return refuse("mailbox not owned");
     }
     let what = claims.what.unwrap_or(What::Attachment {
@@ -359,6 +366,22 @@ pub(crate) mod tests {
         }
         let (status, _, body) = get(&h, &format!("/dl/{t}")).await;
         assert_refused(status, &body);
+    }
+
+    /// A zip file is found in the index of the user the link is for, and
+    /// nowhere else: a name from someone else's index leads nowhere.
+    #[tokio::test]
+    async fn a_bundle_of_another_user_or_of_nobody_is_refused() {
+        let h = ToolHarness::new(&[JANE]).await;
+        let file = FileRef {
+            what: What::Bundle { id: "0".repeat(32) },
+            ..file("", "Receipts.zip")
+        };
+        for user in [JANE, "anna@example.com", "mallory@example.com"] {
+            let t = h.state.signer.issue_download(user, 0, &file).unwrap();
+            let (status, _, body) = get(&h, &format!("/dl/{t}")).await;
+            assert_refused(status, &body);
+        }
     }
 
     #[tokio::test]

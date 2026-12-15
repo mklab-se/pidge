@@ -17,7 +17,7 @@
 - One user can never reach another's readings, links or bundles. Logs carry no addresses, names or amounts.
 - Never brand pidge around one mail provider. Public repo: fixtures are made up.
 - Pictures: `https` (`http` upgraded), public addresses only, checked after lookup and connected to as checked, again for each of at most 3 redirects; PNG, JPEG, GIF, WebP by content; at most 40, 5 MB each, 20 MB and 10 s in all; 1 or 2 pixel ones skipped; no cookies, referrer or user details.
-- 200 readings per user and day. Download all: at most 100 receipts and 100 MB. Links live 60 minutes.
+- 200 readings per user and day. Download all: at most 100 receipts and 50 MB. Links live 60 minutes.
 - Commit after each task, on `main`. No release without the user's word.
 
 ## Decisions the spec left open
@@ -107,7 +107,7 @@
 
 **Files:** Modify `ops/mail_receipts.rs` (`save`: `show`, `file`, `zip`), `ctx.rs` (`Host::deliver_bundle`), `cards.rs`, `card.html`, `download.rs`, both hosts; `Cargo.toml` (`zip`).
 
-- [ ] Tests: the file name in the link and zip is `YYYY-MM-DD_Supplier_Amount.pdf`; a receipt that is the mail itself comes as a PDF; equal names get ` (2)`; the zip has `receipts.csv`; over 100 receipts or 100 MB says so instead of leaving some out in silence; another user's bundle is refused; the card has rows by `textContent` and its buttons ask for a link only when pressed, then `ui/open-link`, and show the link as text when the host refuses.
+- [ ] Tests: the file name in the link and zip is `YYYY-MM-DD_Supplier_Amount.pdf`; a receipt that is the mail itself comes as a PDF; equal names get ` (2)`; the zip has `receipts.csv`; over 100 receipts or 50 MB says so instead of leaving some out in silence; another user's bundle is refused; the card has rows by `textContent` and its buttons ask for a link only when pressed, then `ui/open-link`, and show the link as text when the host refuses.
 - [ ] Implement; commit.
 
 ### Task 8: Fixtures, live check, documents

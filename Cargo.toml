@@ -71,6 +71,7 @@ keyring = "4.2"
 
 # Base64 (for JWT decoding and PKCE code-challenge)
 base64 = "0.23"
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 
 # Cryptographic random for PKCE verifier and OAuth state
 rand = "0.10"

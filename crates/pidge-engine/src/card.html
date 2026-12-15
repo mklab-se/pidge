@@ -54,6 +54,13 @@
     border-radius: 8px; padding: 8px 10px; max-height: 320px; overflow: auto;
   }
   .note { color: var(--muted); }
+  .receipt { display: block; padding: 8px 0; }
+  .receipt .head { flex-wrap: nowrap; }
+  .receipt .sum { flex: 0 0 auto; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .receipt .buttons { margin-top: 6px; }
+  .receipts { max-height: 420px; overflow: auto; }
+  .small { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+  .link { user-select: all; overflow-wrap: anywhere; }
   .foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
   @media (prefers-reduced-motion: no-preference) { button { transition: opacity .15s; } }
 </style>
@@ -200,6 +207,72 @@
     return box;
   }
 
+  // Files are links made when asked for, opened by the program around the
+  // card. Where it does not open them, the link is there to copy.
+  async function open(args, button, status, about) {
+    button.disabled = true;
+    status.className = "status";
+    status.textContent = "One moment…";
+    try {
+      const r = await call("mail_receipts", { ...args, intent: "pressed in the pidge card" });
+      const c = cardOf(r);
+      const all = (c && c.data && c.data.files) || [];
+      const file = all.find(f => !about || (f.supplier === about.supplier && f.total === about.total)) || all[0];
+      if (!file || !file.url) {
+        status.textContent = firstLine(r);
+        return;
+      }
+      let opened = false;
+      try {
+        const o = await request("ui/open-link", { url: file.url });
+        opened = !(o && o.isError);
+      } catch (e) { opened = false; }
+      if (opened) status.textContent = str(file.name);
+      else status.replaceChildren("Open this link: ", el("span", { class: "link" }, str(file.url)));
+    } catch (e) {
+      status.classList.add("error");
+      status.textContent = e.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function button(label, onclick, primary) {
+    return el("button", { type: "button", class: primary ? "primary" : "", onclick }, label);
+  }
+
+  function receipts(d) {
+    const box = el("section", { class: "group", "aria-label": "Receipts" });
+    const list = el("ul", { class: "receipts" });
+    const rows = (d && d.receipts) || [];
+    for (const r of rows) {
+      const vat = r.reverse_charge ? "reverse charge" : r.vat != null ? "VAT " + r.vat : "";
+      const status = el("div", { class: "status", role: "status" });
+      const one = save => e => open({ ids: [r.id], save }, e.currentTarget, status, r);
+      list.append(el("li", { class: "receipt" },
+        el("div", { class: "head" },
+          el("span", { class: "title" }, str(r.supplier)),
+          el("span", { class: "sum" }, [r.total, r.currency].map(str).filter(Boolean).join(" "))),
+        el("div", {}, str(r.what)),
+        el("div", { class: "small" }, [r.date, vat, r.place].map(str).filter(Boolean).join(" · ")),
+        (r.check || []).length ? el("div", { class: "small" }, "Check: " + r.check.map(str).join(", ")) : null,
+        el("div", { class: "buttons" }, button("Show", one("show")), button("Download", one("file"))),
+        status));
+    }
+    box.append(list);
+    const totals = ((d && d.totals) || []).map(t => str(t.amount) + " " + str(t.currency)).join(", ");
+    const foot = el("div", { class: "foot" }, rows.length > 1 && totals ? "Total " + totals : "");
+    const status = el("div", { class: "status", role: "status" });
+    if (rows.length > 1) {
+      const ids = [...new Set(rows.flatMap(r => [r.id, ...(r.also || [])]))];
+      foot.append(button("Download all", e => open({ ids, save: "zip" }, e.currentTarget, status), true));
+    }
+    box.append(foot, status);
+    const out = el("div", {}, box);
+    if (d && d.complete === false) out.prepend(el("p", { class: "note" }, "The list is not complete yet."));
+    return out;
+  }
+
   function press(p, into) {
     const status = el("div", { class: "status", role: "status" });
     const row = el("div", { class: "buttons" });
@@ -235,6 +308,7 @@
     let box = el("div");
     if (card.kind === "deck") box = deck(card.data);
     else if (card.kind === "draft") box = draft(card.data);
+    else if (card.kind === "receipts") box = receipts(card.data);
     else if (card.kind === "ask" && card.press) box = el("div", { class: "message" }, str(card.press.message));
     else box = el("p", { class: "note" }, firstLine(result));
     root.append(box);
