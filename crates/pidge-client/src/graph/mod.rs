@@ -132,7 +132,7 @@ pub struct GraphClient {
     http: reqwest::Client,
     base_url: String,
     /// Test clients may POST one-click unsubscribes to a loopback mock.
-    one_click: mail::OneClickPolicy,
+    one_click: crate::public::Reach,
 }
 
 impl GraphClient {
@@ -143,7 +143,7 @@ impl GraphClient {
                 .user_agent(format!("pidge/{}", env!("CARGO_PKG_VERSION")))
                 .build()?,
             base_url: config::GRAPH_BASE.to_string(),
-            one_click: mail::OneClickPolicy::PublicOnly,
+            one_click: crate::public::Reach::PublicOnly,
         })
     }
 
@@ -152,7 +152,7 @@ impl GraphClient {
             auth,
             http: reqwest::Client::new(),
             base_url: base_url.into(),
-            one_click: mail::OneClickPolicy::AllowLoopback,
+            one_click: crate::public::Reach::AllowLoopback,
         }
     }
 

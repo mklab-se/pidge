@@ -7,6 +7,7 @@ pub mod auth;
 mod error;
 pub mod graph;
 pub mod mcp;
+pub mod public;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub use pidge_core::unsubscribe;

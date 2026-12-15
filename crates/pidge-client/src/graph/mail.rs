@@ -4,6 +4,7 @@ use pidge_core::{FlagStatus, Message, MessageFrom};
 use serde::Deserialize;
 
 use crate::error::ClientError;
+use crate::public::{Reach, pinned_client};
 
 #[derive(Debug, Deserialize)]
 struct GraphMessage {
@@ -692,17 +693,6 @@ struct GraphHeader {
     value: String,
 }
 
-/// Which one-click targets [`post_one_click`] accepts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OneClickPolicy {
-    /// https to a host name that resolves only to public addresses.
-    PublicOnly,
-    /// Also plain http and loopback (an IP literal or a name), for tests
-    /// against a local mock server. Every other non-public address is still
-    /// refused.
-    AllowLoopback,
-}
-
 /// POST `List-Unsubscribe=One-Click` to the given URL per RFC 8058. The
 /// body is form-urlencoded (the RFC says so explicitly).
 ///
@@ -719,47 +709,17 @@ pub(crate) enum OneClickPolicy {
 /// policy (a broken sender's unsubscribe endpoint shouldn't get the same
 /// exponential backoff as a throttled Graph call).
 pub async fn unsubscribe_one_click(url: &str) -> Result<(), ClientError> {
-    post_one_click(url, OneClickPolicy::PublicOnly).await
+    post_one_click(url, Reach::PublicOnly).await
 }
 
-pub(crate) async fn post_one_click(url: &str, policy: OneClickPolicy) -> Result<(), ClientError> {
+pub(crate) async fn post_one_click(url: &str, reach: Reach) -> Result<(), ClientError> {
     let rejected = || ClientError::UnsubscribeRejected;
-    let loopback_ok = policy == OneClickPolicy::AllowLoopback;
-    let parsed = url::Url::parse(url).map_err(|_| rejected())?;
-    match parsed.scheme() {
-        "https" => {}
-        "http" if loopback_ok => {}
-        _ => return Err(rejected()),
-    }
-    let (host, is_name) = match parsed.host() {
-        Some(url::Host::Domain(name)) => (name.to_string(), true),
-        Some(url::Host::Ipv4(ip)) if loopback_ok && ip.is_loopback() => (ip.to_string(), false),
-        _ => return Err(rejected()),
-    };
-    let port = parsed.port_or_known_default().ok_or_else(rejected)?;
-    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+    let url = url::Url::parse(url).map_err(|_| rejected())?;
+    let client = pinned_client(&url, reach, std::time::Duration::from_secs(10))
         .await
-        .map_err(|_| rejected())?
-        .collect();
-    if addrs.is_empty()
-        || addrs
-            .iter()
-            .any(|a| !one_click_address_allowed(a.ip(), loopback_ok))
-    {
-        return Err(rejected());
-    }
-
-    let mut builder = reqwest::Client::builder()
-        .user_agent(format!("pidge/{}", env!("CARGO_PKG_VERSION")))
-        .timeout(std::time::Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none());
-    if is_name {
-        // Connect to exactly the addresses just checked.
-        builder = builder.resolve_to_addrs(&host, &addrs);
-    }
-    let client = builder.build().map_err(|_| rejected())?;
+        .ok_or_else(rejected)?;
     let resp = client
-        .post(parsed)
+        .post(url)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body("List-Unsubscribe=One-Click")
         .send()
@@ -769,41 +729,6 @@ pub(crate) async fn post_one_click(url: &str, policy: OneClickPolicy) -> Result<
         return Err(rejected());
     }
     Ok(())
-}
-
-/// Whether a one-click POST may connect to `ip`: public unicast only
-/// (loopback too when `loopback_ok`). IPv4-mapped IPv6 is judged as IPv4.
-fn one_click_address_allowed(ip: std::net::IpAddr, loopback_ok: bool) -> bool {
-    use std::net::IpAddr;
-    let ip = match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
-        v4 => v4,
-    };
-    if ip.is_loopback() {
-        return loopback_ok;
-    }
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            !(v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || v4.is_broadcast()
-                || v4.is_multicast()
-                || a == 0
-                // 100.64.0.0/10, carrier-grade NAT.
-                || (a == 100 && (b & 0xc0) == 64))
-        }
-        IpAddr::V6(v6) => {
-            let first = v6.segments()[0];
-            !(v6.is_unspecified()
-                || v6.is_multicast()
-                // fc00::/7, unique local.
-                || (first & 0xfe00) == 0xfc00
-                // fe80::/10, link local.
-                || (first & 0xffc0) == 0xfe80)
-        }
-    }
 }
 
 /// GET /me/messages/{id}/attachments: list attachments without fetching bytes.
@@ -2500,12 +2425,9 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        post_one_click(
-            &format!("{}/u", server.uri()),
-            OneClickPolicy::AllowLoopback,
-        )
-        .await
-        .unwrap();
+        post_one_click(&format!("{}/u", server.uri()), Reach::AllowLoopback)
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -2516,12 +2438,9 @@ mod tests {
             .respond_with(ResponseTemplate::new(500).set_body_string("nope"))
             .mount(&server)
             .await;
-        let err = post_one_click(
-            &format!("{}/u", server.uri()),
-            OneClickPolicy::AllowLoopback,
-        )
-        .await
-        .unwrap_err();
+        let err = post_one_click(&format!("{}/u", server.uri()), Reach::AllowLoopback)
+            .await
+            .unwrap_err();
         assert!(matches!(err, ClientError::UnsubscribeRejected), "{err:?}");
         assert!(!err.to_string().contains("500"));
         assert!(!err.to_string().contains("nope"));
@@ -2568,7 +2487,7 @@ mod tests {
             assert!(matches!(err, ClientError::UnsubscribeRejected), "{url}");
         }
         // Even the test relaxation only admits loopback.
-        let err = post_one_click("http://10.0.0.1/u", OneClickPolicy::AllowLoopback)
+        let err = post_one_click("http://10.0.0.1/u", Reach::AllowLoopback)
             .await
             .unwrap_err();
         assert!(matches!(err, ClientError::UnsubscribeRejected));
@@ -2588,19 +2507,16 @@ mod tests {
             .expect(0)
             .mount(&server)
             .await;
-        let err = post_one_click(
-            &format!("{}/u", server.uri()),
-            OneClickPolicy::AllowLoopback,
-        )
-        .await
-        .unwrap_err();
+        let err = post_one_click(&format!("{}/u", server.uri()), Reach::AllowLoopback)
+            .await
+            .unwrap_err();
         assert!(matches!(err, ClientError::UnsubscribeRejected), "{err:?}");
     }
 
     #[test]
     fn one_click_address_policy() {
         use std::net::IpAddr;
-        let allowed = |s: &str, lo| one_click_address_allowed(s.parse::<IpAddr>().unwrap(), lo);
+        let allowed = |s: &str, lo| crate::public::allowed(s.parse::<IpAddr>().unwrap(), lo);
         for bad in [
             "10.1.2.3",
             "172.16.0.1",
