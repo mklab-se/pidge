@@ -2419,7 +2419,7 @@ async fn every_protocol_version_works_without_a_session() {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{version}: {v}");
-        assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 13);
+        assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 14);
         let call = serde_json::json!({"name": "settings", "arguments": {"intent": "test"}});
         let (status, _, v) = mcp_request(&h.app, &access, version, "tools/call", call).await;
         assert_eq!(status, StatusCode::OK, "{version}: {v}");
