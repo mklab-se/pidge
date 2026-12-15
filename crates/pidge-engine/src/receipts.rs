@@ -160,7 +160,7 @@ or shows 0. vat_rate: the percentage, only when there is a single rate.
 - reverse_charge: true only when the document says so (reverse charge, omvänd skattskyldighet, \
 customer accounts for VAT).
 - number: the invoice number (or the receipt number when there is no invoice number). order: the \
-order number.
+order or booking number, which is never the receipt number.
 - payment: how it was paid (\"Visa 1234\", \"Swish\"), if stated.";
 
 /// The form the model fills in.

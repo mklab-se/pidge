@@ -369,7 +369,8 @@ of them. Ids are short handles: `m12` (message), `e3` (event), `d4` (draft),
 |---|---|
 | `mail_inbox` | The state of the inbox: "anything new?", "anything important?" (`importance=high`), "help me go through it" (`scope=unread`, `all`). Numbers and a deck: the mail in groups (`g4`) with a suggestion each, times compared with the calendar, parcels with where they are. `next=true` for the next deck. |
 | `mail_find` | Something in particular, by words, sender, time, folder, kind, category, importance, unread, flagged or attachments. Alternatives in one call (`text="invoice OR faktura"`, `from="npm, GitHub"`). `kind=delivery` answers per parcel, `happening=true` lists mail about something that happens at a time, `everywhere=true` also asks the mail service, `count_only` for "how many". |
-| `mail_read` | Up to 10 messages, or a conversation with `thread=true`, internet headers with `headers=true`; shows attachments, times compared with the calendar and, for invitations, the event id. Long tracking links are cut to where they lead (`links=true` for all of them). |
+| `mail_read` | Up to 10 messages, or a conversation with `thread=true`, internet headers with `headers=true`; shows attachments, times compared with the calendar and, for invitations, the event id. Long tracking links are cut to where they lead (`links=true` for all of them). `save=pdf` gives the mail as a PDF, with its pictures unless `pictures=false`. |
+| `mail_receipts` | Receipts and invoices as one list: date, supplier, what, amount, VAT and the supplier's country, from the mails and their attachments. A period for bookkeeping (`since=2026-11-01 before=2026-12-01`), or `text=` for the one to return something with. `save=zip` gives all the files in one with the list as CSV; `save=file` or `show` one receipt's. |
 | `mail_act` | Archive, delete, read, unread, flag, unflag, move, categorize, file or unsubscribe, on ids and groups or on a description (`kind=promotion`). `actions=[...]` does several things at once, `next=true` brings the next deck, `always=sender` or `kind` makes it a standing rule. Categorizing teaches pidge. |
 | `mail_draft` | Write or revise a draft (new, reply, reply_all, forward); recipients may be names of people the user mails with. Returns `d4` and a preview; `send=true` also sends it. |
 | `mail_send` | Sends a draft (`action=approve` for a sensitive one, `cancel`, `now`, `status`). |
@@ -485,12 +486,14 @@ permanently) and a recipe per common request.
 | `PIDGE_MCP_SECRETS_DIR` | one of | Plaintext file secrets (development only). |
 | `PIDGE_MCP_PREFS_URL` | no | Azure Blob container for preferences (one `<hash>.json` per user), https, written with the managed identity. Set by `main.bicep`. |
 | `PIDGE_MCP_PREFS_DIR` | no | Preferences as files in a directory instead (development). Only one of the two; with neither, `<secrets dir>/prefs` when `PIDGE_MCP_SECRETS_DIR` is used, else a temp directory. |
+| `PIDGE_MCP_RECEIPTS_URL` | no | Azure Blob container for what has been read from each user's receipts (one `<hash>.json` per user), https, written with the managed identity, so that no receipt is read twice. Set by `main.bicep`. Without it, files next to the preferences. |
 | `PIDGE_MCP_INDEX_DIR` | no | Directory for each user's SQLite index (`<hash>.db`), default `<temp>/pidge-index`. `main.bicep` sets `/tmp/pidge-index`. |
 | `PIDGE_GOOGLE_CLIENT_ID`, `PIDGE_GOOGLE_CLIENT_SECRET` | no | Google "Web application" OAuth client (redirect URI `<public url>/callback/google`) for Gmail mailboxes. Both or neither. |
 | `PIDGE_MCP_AI_CONFIG` | no | The server's own AI for users without a key of their own: an Ailloy config (YAML or one-line JSON) with `defaults.eval`, optionally `fallbacks.eval` and `defaults.chat`. No keys inline: `auth: { managed_identity: true }` for Azure nodes, `auth: { env: TYPESAFE_API_KEY }` for TypeSafe. A user's own key on `/ai` takes precedence. Deployed from the repository variable of the same name. |
 | `TYPESAFE_API_KEY` | no | A TypeSafe key for `PIDGE_MCP_AI_CONFIG`, from the Key Vault secret named by the repository variable `PIDGE_MCP_AI_KEY_SECRET` (a Container Apps Key Vault reference). |
 | `PORT` | no | Listen port, default 8080. |
 | `PIDGE_MCP_MARKITDOWN` | no | markitdown executable, default `markitdown` on `PATH`. |
+| `PIDGE_MCP_PYTHON` | no | The Python that has WeasyPrint, default `python3` on `PATH`. |
 | `AZURE_CLIENT_ID` | Azure | Client id of the user-assigned managed identity used for Key Vault and Blob storage. |
 | `PIDGE_CLIENT_ID` | no | Overrides the pidge Entra app id compiled into `pidge-client`. |
 | `PIDGE_MCP_ALT_HOSTS` | no | Comma-separated extra hostnames the server accepts requests for, besides the public URL host. Set by the deploy script during a custom-domain cutover. |
@@ -547,6 +550,26 @@ directory, a uvx wrapper must also point uv at its real cache:
 export UV_CACHE_DIR="$HOME/.cache/uv"   # write the expanded path; HOME differs in the child
 exec uvx --from 'markitdown[all]' markitdown "$@"
 ```
+
+## Mail as PDF
+
+`mail_read save=pdf`, and receipts that are only a mail, are rendered by WeasyPrint in the same
+image: a subprocess with a scrubbed environment, a throwaway work directory, a 30 s timeout, 1.5 GB
+of address space and a 30 MB output cap, one at a time. The renderer opens no address at all, on the
+network or on disk, but the pictures pidge has put beside the page. Pidge fetches those itself: only
+https from public addresses (checked after the name lookup, and again for each redirect), at most 40
+pictures, 5 MB each and 20 MB and 10 s together, and none of 1 or 2 pixels.
+
+```bash
+pidge-mcp --pdf-check mail.html out.pdf       # prints "rendered N bytes" or the failure
+```
+
+## Receipts
+
+`mail_receipts` reads each receipt once with the `defaults.chat` model of `PIDGE_MCP_AI_CONFIG`: the
+mail and the text of its attachments go to that model. Without `defaults.chat` the tool lists the
+mails for the agent to read. At most 200 mails are read per user and day. What was read is kept in
+the `receipts` container, and is removed when the mailbox is disconnected.
 
 ## Operate
 

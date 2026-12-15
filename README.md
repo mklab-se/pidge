@@ -100,6 +100,8 @@ Then connect your agent:
 ```bash
 pidge                                      # what's new, and today's calendar
 pidge mail find avtal --from anna          # find a message
+pidge mail receipts --since 2026-11-01 --before 2026-12-01   # for the bookkeeping
+pidge mail read m12 --save pdf             # a mail as a PDF, into Downloads
 pidge mail inbox all                       # go through the inbox, a deck at a time
 pidge mail act archive --kind receipt      # every receipt; pidge undo takes it back
 pidge calendar agenda this_week

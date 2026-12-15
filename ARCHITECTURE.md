@@ -20,7 +20,7 @@ flowchart TB
     cli["pidge (CLI + stdio MCP)<br/>dynamic.rs, cli.rs, local.rs"]
     mcp["pidge-mcp (hosted MCP)<br/>OAuth server, bearer guard, engine.rs"]
   end
-  engine["pidge-engine<br/>ops/ (13 operations), registry, queue, sync,<br/>classify, outbox, mcp.rs (shared MCP handler), cards, skills"]
+  engine["pidge-engine<br/>ops/ (14 operations), registry, queue, sync,<br/>classify, outbox, mcp.rs (shared MCP handler), cards, skills"]
   store["pidge-store<br/>SQLite index: handles, mail, events,<br/>queue + pending, docs, outbox, notes, bodies"]
   core["pidge-core<br/>types, Provider trait, HTML renderer, paths"]
   msclient["pidge-client<br/>Microsoft Graph provider, Microsoft OAuth,<br/>token backends, MCP connect client"]
@@ -114,7 +114,7 @@ flowchart LR
 
   subgraph rg["Azure resource group: pidge"]
     subgraph cae["Container Apps environment cae-pidge (Consumption)"]
-      app["Container App ca-pidge-mcp<br/>1 replica, 0.5 vCPU, 1 GiB<br/>pidge-mcp + markitdown<br/>index: /tmp/pidge-index (cache)"]
+      app["Container App ca-pidge-mcp<br/>1 replica, 0.5 vCPU, 1 GiB<br/>pidge-mcp + markitdown + WeasyPrint<br/>index: /tmp/pidge-index (cache)"]
     end
     cert["Managed certificate<br/>pidge.mklab.se"]
     mi["Managed identity<br/>id-pidge-mcp"]
@@ -164,7 +164,7 @@ flowchart LR
 **There are no message queues, databases or functions in Azure.** The work queue, the outbox timer,
 the keeper and MCP tasks run inside the one container; a normal shutdown finishes what was promised
 (`User::finish`), a crash loses at most a minute of queued work. The SQLite index is a cache; what must
-survive lives in Key Vault (identity, tokens) and Blob (preferences, activity log).
+survive lives in Key Vault (identity, tokens) and Blob (preferences, what was read from receipts, activity log).
 
 ### Signing in: an MCP client connects
 

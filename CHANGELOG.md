@@ -2,6 +2,28 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **Receipts and invoices as a list** (`mail_receipts`, `pidge mail receipts`). For bookkeeping: "my
+  receipts for November" gives date, supplier, what was bought, amount, VAT and the supplier's
+  country, read from the mails and their attachments, with totals per currency. For a return:
+  `text="running shoes"` finds the one, with order number, payment and last day for returns. An
+  invoice, its order confirmation and its reminder are one purchase. Every amount and VAT number is
+  looked up in the document it came from, and the country counts only when the document states it;
+  what does not hold is marked `check`. Photos and scans are not read, and the answer says which
+  they are. It needs a chat model: the server's, or the one in your own Ailloy config. Without one
+  the agent gets the mails and reads them itself.
+- **Receipts as files, ready to file.** `save=zip` (and the card's "Download all") gives all of them
+  in one file, named `2026-11-03_Supplier_1495.00.pdf`, with the list as `receipts.csv`.
+- **A mail as a PDF** (`mail_read save=pdf`): sender, date and subject on top and its own layout
+  below, with the pictures it shows. Pictures on the internet are fetched by pidge itself, only from
+  public addresses and without trackers; `pictures=false` leaves them out, and mail in the junk
+  folder gets none unless asked. On your own computer it needs WeasyPrint; without it you get a
+  self-contained web page.
+- A card with the receipts, where the app draws pidge's cards: Show, Download and Download all.
+
 ## [3.10.1] - 2026-12-15
 
 ### Fixed

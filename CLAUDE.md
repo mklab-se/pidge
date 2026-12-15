@@ -26,7 +26,7 @@ crates/
   pidge-gmail/    # Gmail + Google Calendar behind `Provider`: Google OAuth, labels, history sync, RFC 5322 drafts
   pidge-store/    # Per-user SQLite (rusqlite, bundled): short handles (m12, g4, e3, d4, p5, q7), the mail index with
                   # pidge's classification, events, the queue and its pending overlay, plans/decks (docs), outbox, notes, send log
-  pidge-engine/   # Every operation, once: `ops/` (overview, mail_inbox, mail_find, mail_read, mail_act, mail_draft,
+  pidge-engine/   # Every operation, once: `ops/` (overview, mail_inbox, mail_find, mail_read, mail_receipts, mail_act, mail_draft,
                   # mail_send, mail_attachment, calendar_agenda/act/availability, undo, settings),
                   # `registry.rs` (op defs + JSON Schema, run with notes), `ctx.rs` (`User`, the `Host` seam,
                   # background worker, `User::message` = bodies read once and kept, 4 requests per mailbox), `queue.rs` (every change: instructions, retries, undo), `sync.rs`
@@ -36,6 +36,8 @@ crates/
                   # send hold), `prefs.rs`, `render.rs` (untrusted wrapper), `playbooks.rs` (MCP instructions
                   # + SKILL.md), `activity.rs` (the log), `mcp.rs` + `skills.rs` + `cards.rs` + `card.html`
                   # (feature `mcp`: the rmcp handler, questions to the user, skills, cards, tasks)
+                  # `receipts.rs` (the form, its checks, duplicates, CSV) + `readings.rs` (each receipt read once, kept
+                  # per user) + `bundle.rs` (files, zip); `mail_pdf.rs` + `mail_pdf.py` (a mail as a page or PDF)
   pidge/          # CLI: `dynamic.rs` builds `pidge mail|calendar|accounts ...` from the registry; `cli.rs` the
                   # fixed commands (account, mcp serve/connect/status/logout, ai, skill, op, completion);
                   # `local.rs` = `LocalHost` (config.yaml mailboxes, Downloads, markitdown if installed,
@@ -63,6 +65,8 @@ deploy/azure/     # Bicep + deploy.sh + Dockerfile for pidge-mcp on Container Ap
 - **Tasks:** `mcp::long_running` calls run as MCP tasks for clients that declare them (`registry::patiently` lifts the search budget); `TASK_OWNERS` keeps each task to its user.
 - **Decks:** `ops/inbox.rs` deals the inbox in groups from a session (doc `deck`); `mail_act next=true` answers with the next one.
 - **Classification:** kind (fixed set), category (the user's, with rules and examples) and importance (with reasons) per message, stored in the index with their source (rule, signal, ai, harness). Changing categories or rules resets them (`reset_classifications`).
+- **Receipts:** `mail_receipts` is the one operation that uses an ordinary chat model (`ReceiptReader`, Ailloy `chat`). It copies values, it never decides: `receipts::accept` looks every amount, number and the country's address up in the source text and marks the rest `check`. One reading per mail, kept in `ReadingsStore`; raise `receipts::SCHEMA_VERSION` when the prompt or the form changes what a reading means. The prompt is checked with `cargo test -p pidge-engine --lib live_model -- --ignored --nocapture` (a few model calls).
+- **Files:** `Host::deliver(FileRef)` hands a file over, by where it is found (`What`: attachment, mail as PDF, bundle); a link's bytes come from `User::file` when it is opened. Remote pictures are fetched only for a PDF the user asked for (`pidge_client::public::pictures`), never by the renderer.
 - **Untrusted content:** bodies, previews, converted attachments and quoted text go out inside `<untrusted-email-content>` via `render::untrusted`; header fields through `render::one_line`/`inline`.
 - **Time:** inputs are interpreted in the user's timezone (prefs, else the machine's or Europe/Stockholm hosted); `calendar::parse_start` reads `tomorrow 15:00`, `fri 9:30`, ISO, dates.
 
@@ -74,6 +78,7 @@ deploy/azure/     # Bicep + deploy.sh + Dockerfile for pidge-mcp on Container Ap
 - **One browser per flow:** the Continue step (`/authorize/go`, `/connect/go`) sets a cookie that `/callback` and `/callback/google` require. Mailbox secrets are named `mailbox-<sanitized address>-<hash8>`.
 - **State:** Key Vault holds the signing key, user records, mailbox tokens and AI keys; preferences are one JSON blob per user (`PIDGE_MCP_PREFS_URL`, Azure Blob via the managed identity; `PIDGE_MCP_PREFS_DIR` in dev); the activity log (each call with what the user asked, jobs, AI use, server starts; every line with the version; `pidge_engine::activity`) is one append blob per user per day in the `activity` container (`PIDGE_MCP_ACTIVITY_URL`; a temp folder in dev), kept indefinitely; the index is a per-user SQLite file in `PIDGE_MCP_INDEX_DIR` (a cache). First use seeds prefs from the 1.x record (review categories, timezone, default sender, trusted senders as VIPs).
 - **markitdown hardening:** scrubbed environment; a fresh per-conversion work dir as `HOME`/`TMPDIR`, removed on every path; 45 s timeout with kill-on-drop; 4 GB address-space limit on Linux; 2 MB output cap; stderr discarded; at most 2 concurrent conversions. The server marks itself non-dumpable on Linux.
+- **PDF hardening:** `pdf.rs` runs WeasyPrint with the same scrubbed environment and work dir as markitdown; 30 s, 1.5 GB, 30 MB, one at a time; `mail_pdf.py` opens only the files in its manifest. `/dl` shows only bytes that start with `%PDF-`; everything else is saved.
 - **Deploy:** the `deploy` job of `.github/workflows/release.yml` deploys on every `v*` tag and on manual dispatch, never on a push to `main`. Every env var the running server reads is documented on `Config::from_env` in `crates/pidge-mcp/src/config.rs`; `deploy.sh` also reads deploy-time vars (`PIDGE_RG`, `PIDGE_CLIENT_ID`, `IMAGE_TAG`, `PIDGE_MCP_CUSTOM_DOMAIN`, `PIDGE_MCP_CUTOVER`, `PIDGE_MCP_MIN_REPLICAS`, `PIDGE_GOOGLE_CLIENT_ID`, `PIDGE_GOOGLE_CLIENT_SECRET`, `PIDGE_MCP_AI_CONFIG`, `PIDGE_MCP_AI_KEY_SECRET`).
 - **CLI side:** `pidge mcp connect/status/logout` sign a local user into a hosted server and move local Microsoft mailboxes onto it (`crates/pidge-client/src/mcp/`); user guide: `docs/mcp.md`.
 

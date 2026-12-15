@@ -69,7 +69,11 @@ preferences in `prefs.json` next to it, in `${XDG_CONFIG_HOME:-~/.config}/pidge`
 (`%APPDATA%\pidge` on Windows), and the index (`index.db`) in
 `${XDG_CACHE_HOME:-~/.cache}/pidge` (`%LOCALAPPDATA%\pidge`). `mail_attachment mode=save`
 saves into your Downloads folder, and `settings action=ai` points the user
-at `pidge ai config` for their own AI key. No hosting, allowlist or Entra app
+at `pidge ai config` for their own AI key. `mail_receipts` reads receipts
+with the `chat` model of the same Ailloy config, and keeps what it read in
+`receipts.json` next to `prefs.json`; `mail_read save=pdf` needs WeasyPrint
+(`brew install weasyprint` or `pipx install weasyprint`) and saves a web page
+without it. No hosting, allowlist or Entra app
 registration is involved.
 
 ## Connect a client to a hosted server
@@ -219,7 +223,8 @@ all appointments today", ...).
 | `mail_inbox` | The state of the inbox: "anything new?", "anything important?" (`importance=high`), "help me go through it" (`scope=unread`, `all`). Numbers and a deck: the mail in groups (`g4`) with a suggestion each, times compared with the calendar, parcels with where they are. `next=true` for the next deck. |
 | `overview` | Where things stand, in one read-only call: mail waiting for the user's answer and unanswered invitations, the user's own mail still unanswered, what is coming up (calendar and times in mail, with clashes), parcels and orders, flagged mail. For morning briefs and agents that look in on their own; marks nothing seen. |
 | `mail_find` | Something in particular, by words, sender, time, folder, kind, category, importance, unread, flagged or attachments. Alternatives in one call (`text="invoice OR faktura"`, `from="npm, GitHub"`). `kind=delivery` answers per parcel (carrier, tracking number, expected time and tracking link, read from the mails; orders not yet sent, and parcels quiet for 14 days apart), `happening=true` lists mail about something that happens at a time, `everywhere=true` also asks the mail service, `count_only` for "how many". |
-| `mail_read` | Up to 10 messages, or a conversation with `thread=true`, internet headers with `headers=true`; shows attachments, times compared with the calendar and, for invitations, the event id. Long tracking links are cut to where they lead (`links=true` for all of them). |
+| `mail_read` | Up to 10 messages, or a conversation with `thread=true`, internet headers with `headers=true`; shows attachments, times compared with the calendar and, for invitations, the event id. Long tracking links are cut to where they lead (`links=true` for all of them). `save=pdf` gives the mail as a PDF, with its pictures unless `pictures=false`. |
+| `mail_receipts` | Receipts and invoices as one list: date, supplier, what, amount, VAT and the supplier's country, from the mails and their attachments. A period for bookkeeping (`since=2026-11-01 before=2026-12-01`), or `text=` for the one to return something with. `save=zip` gives all the files in one with the list as CSV; `save=file` or `show` one receipt's. |
 | `mail_act` | Archive, delete, read, unread, flag, unflag, move, categorize, file or unsubscribe, on ids and groups or on a description (`kind=promotion`). `actions=[...]` does several things at once, `next=true` brings the next deck, `always=sender` or `kind` makes it a standing rule; `next=true` alone deals the next deck. Categorizing teaches pidge. |
 | `mail_draft` | Write or revise a draft (new, reply, reply_all, forward); recipients may be names of people the user mails with. Returns `d4` and a preview; `send=true` also sends it. |
 | `mail_send` | Sends a draft (`action=approve` for a sensitive one, `cancel`, `now`, `status`). |
@@ -378,6 +383,10 @@ for domain changes.
 - **Check markitdown conversion** without starting the server:
   ```bash
   pidge-mcp --convert-check sample.pdf
+  ```
+- **Check that mail can be made into PDFs:**
+  ```bash
+  pidge-mcp --pdf-check mail.html out.pdf
   ```
 - **Revoke a user's sessions.** Call the `settings` tool with
   `action=sign_out_everywhere` to invalidate every access and refresh token
