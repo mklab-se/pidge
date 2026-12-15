@@ -118,12 +118,34 @@ version changes. Disconnecting a mailbox deletes its readings.
 - File names are `YYYY-MM-DD_Supplier_Amount.pdf`, ready to file.
 - **Show** opens a PDF in the browser through a signed link like today's `/dl` links. Only PDFs are
   shown inline, always sent as `application/pdf` with `nosniff`; other files download.
-- **A receipt that is the mail itself** is saved as an HTML file without scripts or remote content,
-  which can be opened and printed to PDF.
+- **A receipt that is the mail itself** is made into a PDF (see below), with the same Show, Download
+  and file name as any other.
 - **Download all** is a zip with the files and a CSV of the list, at most 100 receipts and 100 MB.
   Locally it is a folder in Downloads.
 - Links are made when a button is pressed, so a card left open does not hold expired ones. They
   carry the same checks as `/dl`: owner, mailbox, sign-out and hourly limit.
+
+### A mail as PDF
+
+For any mail, not only receipts: `mail_read` gets `save=pdf` (`pidge mail read m12 --save pdf`).
+The PDF starts with from, to, date and subject, then the mail as it was laid out, with its text
+selectable.
+
+- The server image gets WeasyPrint: HTML and CSS to PDF, no browser, no scripts. Tried on
+  2026-12-15 in the server's base image on the two mail fixtures and a made-up receipt: at most
+  0.2 s and about 100 MB of memory each, with 116 MB added to the image. Old table attributes need
+  `presentational_hints`.
+- Pictures inside the mail are included. Remote pictures are not fetched, so a logo may be missing:
+  fetching would tell the sender that the mail was opened, and let a mail make the server call
+  addresses of its choosing. The renderer's own fetching is replaced by one that refuses everything.
+- It runs like `markitdown`: scrubbed environment, its own work folder, time, memory and output
+  limits, at most two at once.
+- Locally it uses WeasyPrint when installed, as with `markitdown`. Without it the mail is saved as
+  an HTML file without scripts or remote content, and the answer says how to get PDFs.
+
+Not chosen: headless Chromium (closest to a mail program, but several hundred MB and a whole browser
+opening mail from strangers), and PDF written directly in Rust (no extra program, but the layout of
+the mail is lost).
 
 ## Tests
 
