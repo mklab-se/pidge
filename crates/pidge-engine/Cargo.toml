@@ -17,6 +17,7 @@ regex.workspace = true
 pidge-core.workspace = true
 pidge-store.workspace = true
 ailloy.workspace = true
+base64.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
 serde.workspace = true

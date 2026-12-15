@@ -5,6 +5,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
+use pidge_core::Picture;
 use url::{Host, Url};
 
 /// Which targets [`pin`] accepts.
@@ -103,45 +104,6 @@ pub(crate) fn allowed(ip: IpAddr, loopback_ok: bool) -> bool {
                 // fe80::/10, link local.
                 || (first & 0xffc0) == 0xfe80)
         }
-    }
-}
-
-/// A picture fetched for a mail.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Picture {
-    /// What the bytes are, whatever the server called them.
-    pub content_type: &'static str,
-    pub bytes: Vec<u8>,
-}
-
-impl Picture {
-    /// `bytes` as a picture, when they are one a page may show.
-    pub fn new(bytes: Vec<u8>) -> Option<Self> {
-        let content_type = match bytes.as_slice() {
-            [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, ..] => "image/png",
-            [0xff, 0xd8, 0xff, ..] => "image/jpeg",
-            [b'G', b'I', b'F', b'8', b'7' | b'9', b'a', ..] => "image/gif",
-            [
-                b'R',
-                b'I',
-                b'F',
-                b'F',
-                _,
-                _,
-                _,
-                _,
-                b'W',
-                b'E',
-                b'B',
-                b'P',
-                ..,
-            ] => "image/webp",
-            _ => return None,
-        };
-        Some(Self {
-            content_type,
-            bytes,
-        })
     }
 }
 

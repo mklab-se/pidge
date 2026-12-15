@@ -111,6 +111,8 @@ pub struct AppState {
     pub downloads: Mutex<HashMap<String, Vec<Instant>>>,
     /// Bounds concurrent markitdown runs to [`CONVERSION_SLOTS`].
     pub conversions: tokio::sync::Semaphore,
+    /// One mail is rendered to PDF at a time.
+    pub renders: tokio::sync::Semaphore,
     pending: Mutex<HashMap<String, PendingAuthorization>>,
     /// `jti` → expiry of authorization codes already redeemed, so a code
     /// can't be replayed inside its two-minute lifetime.
@@ -189,6 +191,7 @@ impl AppState {
             ai_endpoint: None,
             downloads: Mutex::new(HashMap::new()),
             conversions: tokio::sync::Semaphore::new(CONVERSION_SLOTS),
+            renders: tokio::sync::Semaphore::new(1),
             pending: Mutex::new(HashMap::new()),
             used_codes: Mutex::new(HashMap::new()),
             generations: Mutex::new(HashMap::new()),

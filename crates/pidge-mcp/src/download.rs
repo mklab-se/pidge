@@ -1,5 +1,5 @@
-//! `GET /dl/{token}`: serves one attachment to whoever holds a
-//! `mail_attachment` link (spec §1.10). The signed token is the only
+//! `GET /dl/{token}`: serves one file (an attachment, or a mail as a PDF)
+//! to whoever holds a link to it (spec §1.10). The signed token is the only
 //! credential, so the route sits outside the bearer layer. The token names
 //! the user and mailbox only by hash; the route resolves the user against
 //! the allowlist, charges their hourly download budget, and finds the
@@ -11,6 +11,7 @@ use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use pidge_engine::ctx::What;
 
 use crate::oauth::pages;
 use crate::state::SharedState;
@@ -70,28 +71,36 @@ pub async fn download(State(state): State<SharedState>, Path(token): Path<String
     // The error is not logged: Graph failures can name the mailbox.
     // Through the user's engine: it holds only mailboxes the user owns, and
     // knows whether this one is at Microsoft or Google.
-    let provider = match state.engines.user(&state, &signin).await {
-        Ok(user) => match user.provider(&account) {
-            Ok(p) => p,
-            Err(_) => return refuse("mailbox not owned"),
-        },
+    let engine = match state.engines.user(&state, &signin).await {
+        Ok(user) => user,
         Err(_) => return refuse("user store unavailable"),
     };
-    let bytes = match provider
-        .attachment_bytes(&claims.message_id, &claims.attachment_id)
-        .await
-    {
+    if engine.provider(&account).is_err() {
+        return refuse("mailbox not owned");
+    }
+    let what = claims.what.unwrap_or(What::Attachment {
+        id: claims.attachment_id,
+    });
+    let bytes = match engine.file(&account, &claims.message_id, &what).await {
         Ok(bytes) => bytes,
         Err(_) => return refuse("mailbox fetch failed"),
     };
+    // Only a PDF opens in the browser, and only as a PDF: anything else a
+    // stranger sent is saved, never shown on this server's address.
+    let show = claims.show && bytes.starts_with(b"%PDF-");
 
     tracing::info!(%user, outcome = "served", "download");
-    let content_type = HeaderValue::from_str(claims.content_type.trim())
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| HeaderValue::from_static("application/octet-stream"));
+    let content_type = if show {
+        HeaderValue::from_static("application/pdf")
+    } else {
+        HeaderValue::from_str(claims.content_type.trim())
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| HeaderValue::from_static("application/octet-stream"))
+    };
     let disposition = format!(
-        r#"attachment; filename="{}""#,
+        r#"{}; filename="{}""#,
+        if show { "inline" } else { "attachment" },
         safe_filename(&claims.filename)
     );
     (
@@ -107,10 +116,16 @@ pub async fn download(State(state): State<SharedState>, Path(token): Path<String
                 header::X_CONTENT_TYPE_OPTIONS,
                 HeaderValue::from_static("nosniff"),
             ),
-            // Even if a browser renders it, the file gets no origin or scripts.
+            // Even if a browser renders it, the file gets no origin or
+            // scripts. Browsers do not open a PDF in a sandbox; `nosniff`
+            // keeps it a PDF.
             (
                 header::CONTENT_SECURITY_POLICY,
-                HeaderValue::from_static("sandbox"),
+                HeaderValue::from_static(if show {
+                    "default-src 'none'; frame-ancestors 'none'"
+                } else {
+                    "sandbox"
+                }),
             ),
         ],
         Body::from(bytes),
@@ -161,24 +176,26 @@ pub(crate) mod tests {
     use crate::state::DOWNLOADS_PER_HOUR;
     use crate::test_support::{JANE, ToolHarness, WORK, mount_bytes};
     use crate::test_support::{LogCapture, assert_no_address};
+    use pidge_engine::ctx::FileRef;
 
     const PDF: &[u8] = b"%PDF-1.7 fake";
 
-    fn attachment(name: &str) -> pidge_core::Attachment {
-        pidge_core::Attachment {
-            id: "A1".into(),
+    fn file(account: &str, name: &str) -> FileRef {
+        FileRef {
+            account: account.into(),
+            message: "M1".into(),
+            what: What::Attachment { id: "A1".into() },
             name: name.into(),
             content_type: "application/pdf".into(),
-            size_bytes: PDF.len() as u64,
-            is_inline: false,
-            content_id: None,
+            size: PDF.len() as u64,
+            show: false,
         }
     }
 
     fn token(h: &ToolHarness, sub: &str, account: &str, name: &str) -> String {
         h.state
             .signer
-            .issue_download(sub, 0, account, "M1", &attachment(name))
+            .issue_download(sub, 0, &file(account, name))
             .unwrap()
     }
 
@@ -288,14 +305,7 @@ pub(crate) mod tests {
         let expired = h
             .state
             .signer
-            .issue_download_with_ttl(
-                JANE,
-                0,
-                JANE,
-                "M1",
-                &attachment("a.pdf"),
-                chrono::Duration::minutes(-5),
-            )
+            .issue_download_with_ttl(JANE, 0, &file(JANE, "a.pdf"), chrono::Duration::minutes(-5))
             .unwrap();
         let (status, _, body) = get(&h, &format!("/dl/{expired}")).await;
         assert_refused(status, &body);
@@ -331,7 +341,7 @@ pub(crate) mod tests {
         let after = h
             .state
             .signer
-            .issue_download(JANE, 1, JANE, "M1", &attachment("a.pdf"))
+            .issue_download(JANE, 1, &file(JANE, "a.pdf"))
             .unwrap();
         let (status, _, body) = get(&h, &format!("/dl/{after}")).await;
         assert_eq!(status, StatusCode::OK);
@@ -349,6 +359,36 @@ pub(crate) mod tests {
         }
         let (status, _, body) = get(&h, &format!("/dl/{t}")).await;
         assert_refused(status, &body);
+    }
+
+    #[tokio::test]
+    async fn only_a_real_pdf_is_shown_and_everything_else_is_saved() {
+        let h = ToolHarness::new(&[JANE]).await;
+        mount_bytes(&h, JANE, "M1", "A1", PDF, 1).await;
+        mount_bytes(&h, JANE, "M1", "A2", b"<script>alert(1)</script>", 1).await;
+        let link = |id: &str| {
+            let file = FileRef {
+                what: What::Attachment { id: id.into() },
+                show: true,
+                ..file(JANE, "a.pdf")
+            };
+            h.state.signer.issue_download(JANE, 0, &file).unwrap()
+        };
+        let (_, headers, _) = get(&h, &format!("/dl/{}", link("A1"))).await;
+        assert_eq!(headers[header::CONTENT_TYPE], "application/pdf");
+        assert_eq!(
+            headers[header::CONTENT_DISPOSITION],
+            r#"inline; filename="a.pdf""#
+        );
+        assert_eq!(headers["x-content-type-options"], "nosniff");
+
+        // It says it is a PDF and is not.
+        let (_, headers, _) = get(&h, &format!("/dl/{}", link("A2"))).await;
+        assert_eq!(
+            headers[header::CONTENT_DISPOSITION],
+            r#"attachment; filename="a.pdf""#
+        );
+        assert_eq!(headers[header::CONTENT_SECURITY_POLICY], "sandbox");
     }
 
     #[test]

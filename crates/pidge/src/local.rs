@@ -3,7 +3,7 @@
 //! preferences next to `config.yaml`, attachments into Downloads, and the
 //! detached outbox runner.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +13,9 @@ use chrono::{DateTime, Utc};
 use pidge_client::auth::{AuthClient, LocalBackend, TokenStore};
 use pidge_client::{GraphClient, GraphProvider};
 use pidge_core::provider::{Provider, ProviderKind};
-use pidge_core::{Attachment, Config};
+use pidge_core::{Config, Picture};
+use pidge_engine::ctx::{Delivered, FileRef};
+use pidge_engine::mail_pdf::{Page, RENDERED};
 use pidge_engine::receipts::AiReader;
 use pidge_engine::{
     AccountInfo, FilePrefs, FileReadings, Frontend, Host, OpError, OpResult, Prefs, PrefsStore,
@@ -187,17 +189,11 @@ impl Host for LocalHost {
         Ok("The user runs `pidge ai config` in a terminal to set up their own AI key (a decision model through Ailloy: TypeSafe Jev or Microsoft-Decision), then `pidge ai enable`.".into())
     }
 
-    async fn deliver_attachment(
-        &self,
-        _account: &str,
-        _message_id: &str,
-        attachment: &Attachment,
-        bytes: Vec<u8>,
-    ) -> OpResult<String> {
+    async fn deliver(&self, file: &FileRef, bytes: Vec<u8>) -> OpResult<Delivered> {
         let dir = dirs::download_dir()
             .or_else(dirs::home_dir)
             .ok_or_else(|| OpError::internal("no Downloads folder"))?;
-        let name = safe_file_name(&attachment.name);
+        let name = safe_file_name(&file.name);
         let mut path = dir.join(&name);
         let mut n = 1;
         while path.exists() {
@@ -211,7 +207,29 @@ impl Host for LocalHost {
         tokio::fs::write(&path, bytes)
             .await
             .map_err(|e| OpError::internal(e.to_string()))?;
-        Ok(format!("Saved to {}", path.display()))
+        Ok(Delivered {
+            text: format!("Saved to {}", path.display()),
+            url: None,
+        })
+    }
+
+    async fn fetch_pictures(&self, urls: &[String]) -> Vec<Option<Picture>> {
+        pidge_client::public::pictures(urls).await
+    }
+
+    /// With WeasyPrint, when it is installed and works.
+    async fn render_pdf(&self, page: &Page) -> Option<Result<Vec<u8>, String>> {
+        let python = python_of(&which("weasyprint")?)?;
+        let dir = work_dir("pdf");
+        let rendered = render_in(&python, page, &dir).await;
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+        match rendered {
+            Ok(pdf) => Some(Ok(pdf)),
+            Err(e) => {
+                tracing::warn!(error = %e, "WeasyPrint is installed but made no PDF");
+                None
+            }
+        }
     }
 
     /// `markitdown`, when it is installed.
@@ -222,7 +240,7 @@ impl Host for LocalHost {
         bytes: Vec<u8>,
     ) -> Option<Result<String, String>> {
         let exe = which("markitdown")?;
-        let dir = std::env::temp_dir().join(format!("pidge-convert-{}", std::process::id()));
+        let dir = work_dir("convert");
         let _ = tokio::fs::create_dir_all(&dir).await;
         let path = dir.join(safe_file_name(name));
         if let Err(e) = tokio::fs::write(&path, bytes).await {
@@ -288,6 +306,41 @@ impl Host for LocalHost {
             tracing::warn!(error = %e, "could not start the outbox runner; held mail goes out on the next pidge command");
         }
     }
+}
+
+/// A folder of its own for one piece of work.
+fn work_dir(what: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("pidge-{what}-{}-{n}", std::process::id()))
+}
+
+/// The Python a script runs with, from its first line: the one WeasyPrint is
+/// installed in, wherever that is.
+fn python_of(script: &Path) -> Option<PathBuf> {
+    let start = std::fs::read(script).ok()?;
+    let line = start.strip_prefix(b"#!")?.split(|b| *b == b'\n').next()?;
+    let exe = std::str::from_utf8(line).ok()?.trim();
+    (exe.contains("python") && !exe.contains(' ')).then(|| PathBuf::from(exe))
+}
+
+async fn render_in(python: &Path, page: &Page, dir: &Path) -> Result<Vec<u8>> {
+    tokio::fs::create_dir_all(dir).await?;
+    let script = page.write_to(dir)?;
+    let mut child = tokio::process::Command::new(python)
+        .arg("-I")
+        .arg(script)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let status = tokio::time::timeout(Duration::from_secs(60), child.wait()).await??;
+    anyhow::ensure!(status.success(), "{status}");
+    let pdf = tokio::fs::read(dir.join(RENDERED)).await?;
+    anyhow::ensure!(pdf.starts_with(b"%PDF-"), "not a PDF");
+    Ok(pdf)
 }
 
 fn which(name: &str) -> Option<PathBuf> {

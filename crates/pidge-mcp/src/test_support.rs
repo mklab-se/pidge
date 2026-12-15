@@ -239,6 +239,7 @@ pub(crate) fn test_state(
             dir: secrets_dir.to_path_buf(),
         },
         markitdown: crate::markitdown::tests::FAKE.into(),
+        python: crate::pdf::tests::FAKE.into(),
         alt_hosts: Vec::new(),
         legacy_issuers: Vec::new(),
         log_format: crate::config::LogFormat::Text,

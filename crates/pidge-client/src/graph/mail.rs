@@ -739,17 +739,45 @@ pub async fn list_attachments(
     access_token: &str,
     message_id: &str,
 ) -> Result<Vec<pidge_core::Attachment>, ClientError> {
-    // contentId is intentionally NOT in $select: it lives on the
-    // `microsoft.graph.fileAttachment` subtype, not the base attachment
-    // type, so Graph rejects the query with a 400 when it's in a flat
-    // select clause. We don't currently use content_id in the CLI; if we
-    // ever need it (e.g. to match inline `cid:` references), per-attachment
-    // GETs return it without a cast.
-    let url = format!(
-        "{base_url}/me/messages/{message_id}/attachments\
-         ?$select=id,name,contentType,size,isInline"
-    );
-    let resp = super::send_with_retry(http.get(&url).bearer_auth(access_token)).await?;
+    // contentId is NOT in this $select: it lives on the subtype
+    // `microsoft.graph.fileAttachment`, so Graph answers 400 to it in a flat
+    // select clause. See `list_embedded`.
+    fetch_attachments(
+        http,
+        &format!("{base_url}/me/messages/{message_id}/attachments?$select={LISTED}"),
+        access_token,
+    )
+    .await
+}
+
+const LISTED: &str = "id,name,contentType,size,isInline";
+
+/// [`list_attachments`] with the content ids that `cid:` addresses in the
+/// text name. Asks for them with a cast; where Graph does not take that, for
+/// everything (which brings the files along, so it is the second choice).
+pub async fn list_embedded(
+    http: &reqwest::Client,
+    base_url: &str,
+    access_token: &str,
+    message_id: &str,
+) -> Result<Vec<pidge_core::Attachment>, ClientError> {
+    let all = format!("{base_url}/me/messages/{message_id}/attachments");
+    let cast = format!("{all}?$select={LISTED},microsoft.graph.fileAttachment/contentId");
+    match fetch_attachments(http, &cast, access_token).await {
+        Ok(list) if list.iter().all(|a| !a.is_inline || a.content_id.is_some()) => Ok(list),
+        Ok(_) | Err(ClientError::Graph { status: 400, .. }) => {
+            fetch_attachments(http, &all, access_token).await
+        }
+        Err(e) => Err(e),
+    }
+}
+
+async fn fetch_attachments(
+    http: &reqwest::Client,
+    url: &str,
+    access_token: &str,
+) -> Result<Vec<pidge_core::Attachment>, ClientError> {
+    let resp = super::send_with_retry(http.get(url).bearer_auth(access_token)).await?;
     let status = resp.status();
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();
@@ -2349,6 +2377,43 @@ mod tests {
         assert_eq!(atts.len(), 1);
         assert_eq!(atts[0].name, "report.pdf");
         assert_eq!(atts[0].size_bytes, 12345);
+    }
+
+    #[tokio::test]
+    async fn content_ids_are_had_even_where_the_cast_is_refused() {
+        let file = |cid: Option<&str>| {
+            serde_json::json!({ "value": [{
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                "id": "a", "name": "logo.png", "contentType": "image/png",
+                "size": 5, "isInline": true, "contentId": cid,
+            }]})
+        };
+        // Refused, or answered without the ids: both lead to the full list.
+        for first in [
+            ResponseTemplate::new(400),
+            ResponseTemplate::new(200).set_body_json(file(None)),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(wiremock::matchers::query_param_contains(
+                    "$select",
+                    "contentId",
+                ))
+                .respond_with(first)
+                .expect(1)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(file(Some("logo@x"))))
+                .expect(1)
+                .mount(&server)
+                .await;
+            let atts = list_embedded(&reqwest::Client::new(), &server.uri(), "AT", "MSG")
+                .await
+                .unwrap();
+            assert_eq!(atts[0].content_id.as_deref(), Some("logo@x"));
+        }
     }
 
     #[tokio::test]

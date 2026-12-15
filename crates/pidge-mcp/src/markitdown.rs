@@ -24,8 +24,7 @@ const MAX_OUTPUT_BYTES: u64 = 2 * 1024 * 1024;
 /// reserved address space, not resident memory, so it sits well above what
 /// Python and its native libraries map at start-up; the output cap and the
 /// timeout are the practical bounds.
-#[cfg(target_os = "linux")]
-const MAX_CHILD_MEMORY: libc::rlim_t = 4 * 1024 * 1024 * 1024;
+const MAX_CHILD_MEMORY: u64 = 4 * 1024 * 1024 * 1024;
 
 /// How long one conversion may run.
 pub const CONVERT_TIMEOUT: Duration = Duration::from_secs(45);
@@ -76,8 +75,8 @@ pub async fn convert(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    scrub_environment(&mut command, &work.0);
-    limit_resources(&mut command);
+    scrub_environment(&mut command, work.path());
+    limit_resources(&mut command, MAX_CHILD_MEMORY);
     let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) if e.kind() == ErrorKind::NotFound => return Err(ConvertError::Missing),
@@ -125,7 +124,7 @@ fn staging_failed() -> ConvertError {
 /// holds the managed-identity endpoint and secret): only what Python needs.
 /// `HOME` and `TMPDIR` are the conversion's own work directory, so caches
 /// and scratch files the child writes go away with it.
-fn scrub_environment(command: &mut Command, work: &Path) {
+pub(crate) fn scrub_environment(command: &mut Command, work: &Path) {
     command.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
@@ -144,18 +143,18 @@ fn scrub_environment(command: &mut Command, work: &Path) {
         .env("TOKENIZERS_PARALLELISM", "false");
 }
 
-/// Caps the child's address space at [`MAX_CHILD_MEMORY`] on Linux (where
+/// Caps the child's address space at `memory` bytes on Linux (where
 /// the server runs). Not applied elsewhere: macOS reserves more address
 /// space than that for any process, so the limit would stop `exec` itself.
 #[cfg(target_os = "linux")]
-fn limit_resources(command: &mut Command) {
+pub(crate) fn limit_resources(command: &mut Command, memory: u64) {
     // SAFETY: the closure runs in the forked child before exec and only
     // calls `setrlimit`, which is async-signal-safe; it allocates nothing.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             let limit = libc::rlimit {
-                rlim_cur: MAX_CHILD_MEMORY,
-                rlim_max: MAX_CHILD_MEMORY,
+                rlim_cur: memory,
+                rlim_max: memory,
             };
             if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
                 return Err(std::io::Error::last_os_error());
@@ -166,7 +165,7 @@ fn limit_resources(command: &mut Command) {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn limit_resources(_command: &mut Command) {}
+pub(crate) fn limit_resources(_command: &mut Command, _memory: u64) {}
 
 /// `pidge-mcp --convert-check <path>`: converts a local file exactly as
 /// `mail_attachment` would (same spawn path, limits and timeout) and returns
@@ -253,17 +252,21 @@ fn input_name(filename: &str) -> String {
 /// input and serving as the child's `HOME`/`TMPDIR`. Removed with
 /// everything in it when dropped: on success, error, timeout, or the whole
 /// call being cancelled.
-struct WorkDir(PathBuf);
+pub(crate) struct WorkDir(PathBuf);
 
 impl WorkDir {
     /// Creates a new directory; fails rather than reuse an existing one.
-    async fn create() -> std::io::Result<Self> {
+    pub(crate) async fn create() -> std::io::Result<Self> {
         let path = work_dir_path();
         let mut builder = tokio::fs::DirBuilder::new();
         #[cfg(unix)]
         builder.mode(0o700);
         builder.create(&path).await?;
         Ok(Self(path))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
     }
 
     /// Writes `bytes` to a new owner-only file named by [`input_name`].

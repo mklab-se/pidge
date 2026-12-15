@@ -15,8 +15,10 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use pidge_client::GraphProvider;
-use pidge_core::Attachment;
+use pidge_core::Picture;
 use pidge_core::provider::{Provider, ProviderKind};
+use pidge_engine::ctx::{Delivered, FileRef};
+use pidge_engine::mail_pdf::Page;
 use pidge_engine::mcp::UserSource;
 use pidge_engine::prefs::{Category, Example, Prefs, PrefsStore};
 use pidge_engine::receipts::AiReader;
@@ -674,13 +676,11 @@ impl Host for HostedHost {
         ))
     }
 
-    async fn deliver_attachment(
-        &self,
-        account: &str,
-        message_id: &str,
-        attachment: &Attachment,
-        _bytes: Vec<u8>,
-    ) -> OpResult<String> {
+    fn gives_links(&self) -> bool {
+        true
+    }
+
+    async fn deliver(&self, file: &FileRef, _bytes: Vec<u8>) -> OpResult<Delivered> {
         let state = self.state()?;
         let generation = state
             .users
@@ -692,14 +692,37 @@ impl Host for HostedHost {
             .unwrap_or_default();
         let token = state
             .signer
-            .issue_download(&self.signin, generation, account, message_id, attachment)
+            .issue_download(&self.signin, generation, file)
             .map_err(|_| OpError::internal("could not create a download link"))?;
-        Ok(format!(
-            "Download {} ({} KB): {}/dl/{token}  (valid 60 minutes; give the user the link)",
-            pidge_engine::render::inline(&attachment.name),
-            attachment.size_bytes.div_ceil(1024),
-            state.config.base_url()
-        ))
+        let url = format!("{}/dl/{token}", state.config.base_url());
+        Ok(Delivered {
+            text: format!(
+                "{} {} ({} KB): {url}  (valid 60 minutes; give the user the link)",
+                if file.show { "Open" } else { "Download" },
+                pidge_engine::render::inline(&file.name),
+                file.size.div_ceil(1024),
+            ),
+            url: Some(url),
+        })
+    }
+
+    async fn fetch_pictures(&self, urls: &[String]) -> Vec<Option<Picture>> {
+        pidge_client::public::pictures(urls).await
+    }
+
+    async fn render_pdf(&self, page: &Page) -> Option<Result<Vec<u8>, String>> {
+        let Ok(state) = self.state() else {
+            return Some(Err("the server is shutting down".into()));
+        };
+        let turn = tokio::time::timeout(Duration::from_secs(30), state.renders.acquire()).await;
+        let Ok(Ok(_turn)) = turn else {
+            return Some(Err("busy with other PDFs; try again in a minute".into()));
+        };
+        Some(
+            crate::pdf::render(&state.config.python, page, crate::pdf::RENDER_TIMEOUT)
+                .await
+                .map_err(|e| e.to_string()),
+        )
     }
 
     async fn convert_document(

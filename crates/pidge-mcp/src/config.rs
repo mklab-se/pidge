@@ -62,6 +62,9 @@ pub struct Config {
     /// The markitdown executable `mail_attachment` converts documents with.
     /// `PIDGE_MCP_MARKITDOWN`, default `markitdown` (looked up on `PATH`).
     pub markitdown: PathBuf,
+    /// The Python that has WeasyPrint, which makes a mail into a PDF.
+    /// `PIDGE_MCP_PYTHON`, default `python3` (looked up on `PATH`).
+    pub python: PathBuf,
     /// Additional `Host` values rmcp accepts, alongside `public_url`'s host,
     /// for a domain cutover where both the old and new hostnames must keep
     /// working. `PIDGE_MCP_ALT_HOSTS`, comma-separated `host` or `host:port`,
@@ -169,6 +172,13 @@ pub fn markitdown_from_env() -> PathBuf {
     std::env::var_os("PIDGE_MCP_MARKITDOWN")
         .filter(|v| !v.is_empty())
         .map_or_else(|| PathBuf::from("markitdown"), PathBuf::from)
+}
+
+/// `PIDGE_MCP_PYTHON`, default `python3`; for `--pdf-check` too.
+pub fn python_from_env() -> PathBuf {
+    std::env::var_os("PIDGE_MCP_PYTHON")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from("python3"), PathBuf::from)
 }
 
 /// `PIDGE_MCP_AI_CONFIG`: an Ailloy config with an eval node, and no key
@@ -370,6 +380,10 @@ impl Config {
             ai,
             engine,
             markitdown,
+            python: vars
+                .get("PIDGE_MCP_PYTHON")
+                .filter(|v| !v.is_empty())
+                .map_or_else(|| PathBuf::from("python3"), PathBuf::from),
             port,
             public_url,
             allowed_emails,

@@ -637,6 +637,16 @@ impl GraphClient {
         mail::list_attachments(&self.http, &self.base_url, &token, message_id).await
     }
 
+    /// The attachments with their content ids; see [`mail::list_embedded`].
+    pub async fn list_embedded(
+        &self,
+        account: &str,
+        message_id: &str,
+    ) -> Result<Vec<pidge_core::Attachment>, ClientError> {
+        let token = self.auth.get_valid_token(account).await?;
+        mail::list_embedded(&self.http, &self.base_url, &token, message_id).await
+    }
+
     /// POST a `List-Unsubscribe=One-Click` form body (RFC 8058) to a
     /// third-party unsubscribe URL. No bearer token; the URL belongs to
     /// the sender, not Microsoft.

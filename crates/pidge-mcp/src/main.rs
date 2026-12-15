@@ -15,6 +15,7 @@ mod logging;
 mod mailbox;
 mod markitdown;
 mod oauth;
+mod pdf;
 mod secrets;
 mod state;
 #[cfg(test)]
@@ -38,30 +39,36 @@ const FINISH_TIME: std::time::Duration = std::time::Duration::from_secs(22);
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Diagnostic: `pidge-mcp --convert-check <path>` converts a local file
-    // through the production markitdown path and exits; no server config.
-    let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|a| a == "--convert-check") {
-        let code = match args.next() {
-            Some(path) => {
-                let bin = config::markitdown_from_env();
-                match markitdown::convert_check(&bin, std::path::Path::new(&path)).await {
-                    Ok(chars) => {
-                        println!("converted {chars} chars");
-                        0
-                    }
-                    Err(e) => {
-                        println!("conversion failed: {e}");
-                        1
-                    }
-                }
-            }
-            None => {
-                eprintln!("usage: pidge-mcp --convert-check <path>");
-                1
-            }
-        };
-        std::process::exit(code);
+    // Diagnostics, through the production paths and with no server config:
+    // `pidge-mcp --convert-check <file>` converts a document to text,
+    // `pidge-mcp --pdf-check <mail.html> <out.pdf>` renders a mail.
+    let args: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
+    let checked = match args.iter().map(|a| a.as_path()).collect::<Vec<_>>()[..] {
+        [flag, path] if flag.as_os_str() == "--convert-check" => {
+            let bin = config::markitdown_from_env();
+            let chars = markitdown::convert_check(&bin, path).await;
+            Some(chars.map(|n| format!("converted {n} chars")))
+        }
+        [flag, path, out] if flag.as_os_str() == "--pdf-check" => {
+            let python = config::python_from_env();
+            let bytes = pdf::check(&python, path, out).await;
+            Some(bytes.map(|n| format!("rendered {n} bytes")))
+        }
+        [] => None,
+        _ => Some(Err(
+            "usage: pidge-mcp [--convert-check <file> | --pdf-check <mail.html> <out.pdf>]".into(),
+        )),
+    };
+    match checked {
+        Some(Ok(done)) => {
+            println!("{done}");
+            return Ok(());
+        }
+        Some(Err(e)) => {
+            println!("failed: {e}");
+            std::process::exit(1);
+        }
+        None => {}
     }
 
     // Picked before `Config::from_env` (which may itself fail) so a startup

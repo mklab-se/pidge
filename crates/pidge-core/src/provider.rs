@@ -421,6 +421,12 @@ pub trait Provider: Send + Sync {
 
     async fn list_attachments(&self, id: &str) -> ProviderResult<Vec<Attachment>>;
 
+    /// The attachments with their content ids, the pictures shown in the
+    /// mail's text among them.
+    async fn embedded_files(&self, id: &str) -> ProviderResult<Vec<Attachment>> {
+        self.list_attachments(id).await
+    }
+
     async fn attachment_bytes(&self, id: &str, attachment_id: &str) -> ProviderResult<Vec<u8>>;
 
     async fn create_draft(&self, spec: &DraftSpec) -> ProviderResult<Draft>;

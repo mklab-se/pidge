@@ -12,6 +12,7 @@ mod error;
 mod event;
 mod message;
 pub mod paths;
+mod picture;
 pub mod provider;
 pub mod render;
 pub mod timerange;
@@ -25,3 +26,4 @@ pub use event::{
     RecurrenceRange, ResponseStatus, Weekday,
 };
 pub use message::{Attachment, BodyContentType, FlagStatus, FullMessage, Message, MessageFrom};
+pub use picture::Picture;

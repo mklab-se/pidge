@@ -17,6 +17,7 @@ pub mod delivery;
 pub mod error;
 pub mod happenings;
 pub mod kinds;
+pub mod mail_pdf;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 pub mod ops;

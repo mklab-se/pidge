@@ -536,7 +536,7 @@ impl Receipt {
 
     /// `2026-11-03_Example_Hosting_AB_1495.00.pdf`, ready to file.
     pub fn file_name(&self, day: NaiveDate, ext: &str) -> String {
-        let mut name = format!("{day}_{}", file_word(&self.supplier));
+        let mut name = format!("{day}_{}", file_word(&self.supplier, "Receipt"));
         if let Some(t) = self.total {
             name.push_str(&format!("_{}", plain(t)));
         }
@@ -554,7 +554,7 @@ impl Receipt {
 }
 
 /// Letters a file name is safe with anywhere.
-fn file_word(s: &str) -> String {
+pub(crate) fn file_word(s: &str, or: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {
         match c {
@@ -578,7 +578,7 @@ fn file_word(s: &str) -> String {
     }
     let out = out.trim_matches('_');
     if out.is_empty() {
-        "Receipt".into()
+        or.into()
     } else {
         out.into()
     }
@@ -1033,8 +1033,8 @@ pub(crate) mod tests {
 
     #[test]
     fn file_names_are_plain() {
-        assert_eq!(file_word("Åhléns & Söner / AB"), "Ahlens_Soner_AB");
-        assert_eq!(file_word("../.."), "Receipt");
+        assert_eq!(file_word("Åhléns & Söner / AB", "x"), "Ahlens_Soner_AB");
+        assert_eq!(file_word("../..", "Receipt"), "Receipt");
         assert_eq!(amount(-123_456_789), "-1 234 567.89");
     }
 

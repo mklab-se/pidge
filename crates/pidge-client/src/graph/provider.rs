@@ -1028,6 +1028,14 @@ impl Provider for GraphProvider {
             .map_err(|e| self.err(e))
     }
 
+    async fn embedded_files(&self, id: &str) -> ProviderResult<Vec<Attachment>> {
+        check_graph_id(id)?;
+        self.client
+            .list_embedded(&self.address, id)
+            .await
+            .map_err(|e| self.err(e))
+    }
+
     async fn attachment_bytes(&self, id: &str, attachment_id: &str) -> ProviderResult<Vec<u8>> {
         check_graph_id(id)?;
         check_graph_id(attachment_id)?;

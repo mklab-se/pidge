@@ -14,12 +14,13 @@ use std::sync::{Arc, RwLock};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
-use pidge_core::Attachment;
+use pidge_core::Picture;
 use pidge_core::provider::{Provider, ProviderKind};
 use pidge_store::Store;
 use tokio::sync::{Mutex, Notify, mpsc};
 
 use crate::error::{ErrorKind, OpError, OpResult};
+use crate::mail_pdf::Page;
 use crate::prefs::{Prefs, PrefsStore};
 use crate::readings::{MemoryReadings, Readings, ReadingsStore};
 use crate::receipts::ReceiptReader;
@@ -41,6 +42,42 @@ pub struct AccountInfo {
     pub provider: ProviderKind,
     /// `ok`, or why not (`needs reconnect`).
     pub status: String,
+}
+
+/// Something the user can be handed as a file.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum What {
+    Attachment {
+        id: String,
+    },
+    /// The mail itself, as a PDF.
+    Mail {
+        pictures: bool,
+    },
+}
+
+/// A file to hand over, by where it is found rather than by its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRef {
+    pub account: String,
+    pub message: String,
+    pub what: What,
+    /// The name it gets.
+    pub name: String,
+    pub content_type: String,
+    pub size: u64,
+    /// To look at in the browser, rather than to save.
+    pub show: bool,
+}
+
+/// A file handed over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Delivered {
+    /// What to tell the user.
+    pub text: String,
+    /// Where it can be opened, when it is a link.
+    pub url: Option<String>,
 }
 
 /// What [`Host::convert_document`] answers when it has no time now: worth
@@ -68,15 +105,25 @@ pub trait Host: Send + Sync {
     /// How the user sets up their own AI key (a link, or a command).
     async fn ai_setup(&self) -> OpResult<String>;
 
-    /// Hand an attachment to the user: a download link (hosted) or a saved
-    /// file (local). Returns the text to show.
-    async fn deliver_attachment(
-        &self,
-        account: &str,
-        message_id: &str,
-        attachment: &Attachment,
-        bytes: Vec<u8>,
-    ) -> OpResult<String>;
+    /// Whether files are handed over as links, opened later ([`User::file`]
+    /// then gives the bytes), or as saved files, which need them now.
+    fn gives_links(&self) -> bool {
+        false
+    }
+
+    /// Hand a file to the user: a link (hosted) or a saved file (local).
+    async fn deliver(&self, file: &FileRef, bytes: Vec<u8>) -> OpResult<Delivered>;
+
+    /// Fetch pictures a mail shows, in order; `None` for those that cannot
+    /// be had. Only from public addresses.
+    async fn fetch_pictures(&self, urls: &[String]) -> Vec<Option<Picture>> {
+        vec![None; urls.len()]
+    }
+
+    /// Render a mail to PDF, when this frontend can.
+    async fn render_pdf(&self, _page: &Page) -> Option<Result<Vec<u8>, String>> {
+        None
+    }
 
     /// Convert a document to Markdown, when this frontend can.
     async fn convert_document(

@@ -8,6 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{Duration, Utc};
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use pidge_engine::ctx::{FileRef, What};
 use rand::{Rng, rng};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -70,8 +71,7 @@ pub struct RefreshClaims {
     pub r#gen: u32,
 }
 
-/// A `mail_attachment` download link: anyone holding it may fetch this one
-/// attachment until `exp`, as long as the user still owns the mailbox. The
+/// A link to a file: anyone holding it may fetch this one file until `exp`, as long as the user still owns the mailbox. The
 /// payload is readable by whoever sees the URL, so it names the user and
 /// mailbox only by [`user_hash_long`]; `/dl` resolves them against the allowlist
 /// and the user's record. The content type rides along so serving it needs
@@ -86,7 +86,15 @@ pub struct DownloadClaims {
     /// [`user_hash_long`] of the mailbox holding the message.
     pub mh: String,
     pub message_id: String,
+    /// What is fetched. Links from before this claim existed name an
+    /// attachment in `attachment_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<What>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub attachment_id: String,
+    /// To look at in the browser rather than to save; see `download.rs`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub show: bool,
     pub filename: String,
     pub content_type: String,
     /// The user's token generation when the link was minted; `/dl` refuses
@@ -284,33 +292,17 @@ impl Signer {
         self.verify(token, "refresh", true)
     }
 
-    /// A [`DOWNLOAD_TTL`] link to `attachment` of `message_id` in `account`,
+    /// A [`DOWNLOAD_TTL`] link to `file`,
     /// for `sub` at token generation `generation`.
-    pub fn issue_download(
-        &self,
-        sub: &str,
-        generation: u32,
-        account: &str,
-        message_id: &str,
-        attachment: &pidge_core::Attachment,
-    ) -> Result<String> {
-        self.issue_download_with_ttl(
-            sub,
-            generation,
-            account,
-            message_id,
-            attachment,
-            DOWNLOAD_TTL,
-        )
+    pub fn issue_download(&self, sub: &str, generation: u32, file: &FileRef) -> Result<String> {
+        self.issue_download_with_ttl(sub, generation, file, DOWNLOAD_TTL)
     }
 
     pub(crate) fn issue_download_with_ttl(
         &self,
         sub: &str,
         generation: u32,
-        account: &str,
-        message_id: &str,
-        attachment: &pidge_core::Attachment,
+        file: &FileRef,
         ttl: Duration,
     ) -> Result<String> {
         self.sign(&DownloadClaims {
@@ -318,11 +310,13 @@ impl Signer {
             jti: random_id(),
             exp: (Utc::now() + ttl).timestamp(),
             uh: user_hash_long(sub),
-            mh: user_hash_long(account),
-            message_id: message_id.into(),
-            attachment_id: attachment.id.clone(),
-            filename: attachment.name.clone(),
-            content_type: attachment.content_type.clone(),
+            mh: user_hash_long(&file.account),
+            message_id: file.message.clone(),
+            what: Some(file.what.clone()),
+            attachment_id: String::new(),
+            show: file.show,
+            filename: file.name.clone(),
+            content_type: file.content_type.clone(),
             r#gen: generation,
         })
     }
@@ -424,14 +418,15 @@ mod tests {
         assert!(c.verify_access(&token).is_err(), "different audience");
     }
 
-    fn attachment() -> pidge_core::Attachment {
-        pidge_core::Attachment {
-            id: "A1".into(),
+    fn file(account: &str) -> FileRef {
+        FileRef {
+            account: account.into(),
+            message: "M1".into(),
+            what: What::Attachment { id: "A1".into() },
             name: "report.pdf".into(),
             content_type: "application/pdf".into(),
-            size_bytes: 10,
-            is_inline: false,
-            content_id: None,
+            size: 5,
+            show: false,
         }
     }
 
@@ -439,13 +434,7 @@ mod tests {
     fn download_round_trip_carries_the_attachment_and_an_hour_expiry() {
         let s = signer();
         let token = s
-            .issue_download(
-                "jane@example.com",
-                4,
-                "work@example.com",
-                "M1",
-                &attachment(),
-            )
+            .issue_download("jane@example.com", 4, &file("work@example.com"))
             .unwrap();
         let c = s.verify_download(&token).unwrap();
         assert_eq!(c.typ, "download");
@@ -453,7 +442,7 @@ mod tests {
         assert_eq!(c.mh, crate::users::user_hash_long("work@example.com"));
         assert_eq!(c.uh.len(), 16, "64-bit hash");
         assert_eq!(c.message_id, "M1");
-        assert_eq!(c.attachment_id, "A1");
+        assert_eq!(c.what, Some(What::Attachment { id: "A1".into() }));
         assert_eq!(c.filename, "report.pdf");
         assert_eq!(c.content_type, "application/pdf");
         assert_eq!(c.r#gen, 4);
@@ -465,13 +454,7 @@ mod tests {
     fn download_tokens_carry_no_address() {
         let s = signer();
         let token = s
-            .issue_download(
-                "jane@example.com",
-                4,
-                "work@example.com",
-                "M1",
-                &attachment(),
-            )
+            .issue_download("jane@example.com", 4, &file("work@example.com"))
             .unwrap();
         let payload = token.split('.').nth(1).unwrap();
         let json = String::from_utf8(URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
@@ -486,13 +469,7 @@ mod tests {
         let access = s.issue_access("jane@example.com", "mail", 0).unwrap();
         assert!(s.verify_download(&access).is_err());
         let download = s
-            .issue_download(
-                "jane@example.com",
-                0,
-                "jane@example.com",
-                "M1",
-                &attachment(),
-            )
+            .issue_download("jane@example.com", 0, &file("jane@example.com"))
             .unwrap();
         assert!(s.verify_access(&download).is_err());
         assert!(s.verify_refresh(&download).is_err());
@@ -500,9 +477,7 @@ mod tests {
             .issue_download_with_ttl(
                 "jane@example.com",
                 0,
-                "jane@example.com",
-                "M1",
-                &attachment(),
+                &file("jane@example.com"),
                 Duration::minutes(-5),
             )
             .unwrap();
