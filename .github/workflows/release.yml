@@ -80,7 +80,7 @@ jobs:
       # (readable with `cargo audit bin` or syft); cargo-cyclonedx emits a
       # standalone CycloneDX SBOM that ships next to the binary as a release asset.
       - name: Install SBOM tooling
-        uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: cargo-auditable,cargo-cyclonedx
 
