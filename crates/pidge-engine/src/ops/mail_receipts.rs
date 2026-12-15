@@ -538,18 +538,7 @@ async fn read_one(
             _ => unreadable.push(att.name.clone()),
         }
     }
-    let text: String = sources
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            // A document cannot end its own element.
-            let body = s.text.replace("</source", "< /source");
-            format!(
-                "<source number=\"{i}\" name=\"{}\">\n{body}\n</source>\n",
-                render::inline(&s.name).replace('"', "'")
-            )
-        })
-        .collect();
+    let text = receipts::letter(&sources);
     let answer = tokio::time::timeout(MODEL_TIME, reader.read(&text))
         .await
         .map_err(|_| "the model took too long".to_string())??;

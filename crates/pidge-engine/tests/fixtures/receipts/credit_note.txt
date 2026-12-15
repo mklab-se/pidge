@@ -1,0 +1,17 @@
+From: Example <billing@example.com>
+Sent: 2026-11-30
+Subject: Kreditfaktura K-311
+
+Hej, vi har krediterat din retur. Se bifogad kreditfaktura.
+=== ATTACHMENT ===
+KREDITFAKTURA
+Sportbutiken Exempel AB, Butiksgatan 7, 411 00 Göteborg, Sverige
+Momsreg.nr SE556000000201
+
+Kreditfaktura nr K-311   Datum 2026-11-18   Avser faktura 90817
+Kund: Jane Doe
+
+Retur: Regnjacka, 1 st            -800,00
+Moms 25 %                         -200,00
+Summa att återfå SEK            -1 000,00
+Beloppet återbetalas till ditt kort inom 5 dagar.

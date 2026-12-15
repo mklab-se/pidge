@@ -1,0 +1,20 @@
+From: Example <billing@example.com>
+Sent: 2026-11-30
+Subject: Beställning av MegaShop har bekräftats
+
+Tack för ditt köp. Fakturan finns bifogad.
+=== ATTACHMENT ===
+Faktura / Invoice
+
+Säljare: MegaShop EU S.a r.l., 5 Rue Exemple, L-1234 Luxembourg
+Momsregistreringsnummer: SE502000000001
+
+Levereras till: Jane Doe, Kundvägen 5, 222 33 Lund
+Fakturanummer SE26ABCDEFG   Fakturadatum 12.11.2026   Beställningsnummer 171-5550001-5550002
+
+Löparskor, storlek 42, blå          1 st      1 119,20 kr   25 %   1 399,00 kr
+Frakt                                           0,00 kr            0,00 kr
+
+Totalt exkl. moms 1 119,20 kr   Moms 279,80 kr   Totalt 1 399,00 kr
+Betalningssätt: Mastercard 1111
+Varan kan returneras till och med 2027-01-31.

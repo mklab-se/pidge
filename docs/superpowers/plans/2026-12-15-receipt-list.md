@@ -47,9 +47,9 @@
 **Interfaces:**
 - Produces: `pub async fn pictures(urls: &[String]) -> Vec<Option<Picture>>` (same order), `pub struct Picture { pub content_type: &'static str, pub bytes: Vec<u8> }`; `pub(crate) struct Pinned { host, addrs, is_name }`, `pub(crate) async fn check(url: &Url, loopback_ok: bool) -> Option<Pinned>`.
 
-- [ ] Tests (wiremock, loopback allowed in the test entry point only): a PNG is returned; HTML sent as `image/png` is `None`; a redirect to `http://10.0.0.1/` is `None`; a fourth redirect is `None`; a 6 MB body is `None` without reading it all; `https://localhost`, IP literals and `ftp:` are `None` with no request made; the request has no `cookie` or `referer`; a slow host costs at most the total budget and the others still arrive.
-- [ ] Move the address check out of `post_one_click`, unchanged; its tests still pass.
-- [ ] Implement `pictures`; `cargo test -p pidge-client`; commit.
+- [x] Tests (wiremock, loopback allowed in the test entry point only): a PNG is returned; HTML sent as `image/png` is `None`; a redirect to `http://10.0.0.1/` is `None`; a fourth redirect is `None`; a 6 MB body is `None` without reading it all; `https://localhost`, IP literals and `ftp:` are `None` with no request made; the request has no `cookie` or `referer`; a slow host costs at most the total budget and the others still arrive.
+- [x] Move the address check out of `post_one_click`, unchanged; its tests still pass.
+- [x] Implement `pictures`; `cargo test -p pidge-client`; commit.
 
 ### Task 2: What a receipt is (pure code)
 
@@ -58,8 +58,8 @@
 **Interfaces:**
 - Produces: `struct Receipt` (serde; all fields of the spec's table plus `source: Option<String>` attachment id, `check: Vec<String>`), `enum DocType`, `struct Reading { schema: u32, receipts: Vec<Receipt>, unreadable: Vec<String>, read_at }`, `const SCHEMA_VERSION: u32`, `fn schema() -> Value`, `const PROMPT: &str`, `fn accept(answer: &Value, sources: &[Source]) -> Vec<Receipt>` (parses and checks), `struct Source { id: Option<String>, name: String, text: String }`, `fn money(&str) -> Option<i64>`, `fn amounts_in(&str) -> HashSet<i64>`, `fn place(&Receipt) -> String`, `fn merge(Vec<Found>) -> Vec<Purchase>`, `fn file_name(&Receipt, ext: &str) -> String`, `fn csv(&[Purchase]) -> String`, `trait ReceiptReader { async fn read(&self, text: &str) -> Result<Value, String> }`, `struct AiReader(Arc<ailloy::Client>)`.
 
-- [ ] Tests: `money` on `1 495,00`, `1,495.00`, `1.495,00`, `1495`, `1 495:-`, `-200,00`, no-break spaces; a total not in the text is marked `check: ["total"]`; an invented VAT number likewise; VAT 299 of 1 495 at 25 % passes and 400 does not; Ireland by address with VAT number `SE...` shows `Ireland (EU), VAT number SE`; neither gives `not stated`; two invoices from one mail both stay; type none is dropped; a credit note is negative; same supplier and number merge; order confirmation and invoice merge at 14 days and not at 15, nor at different amounts; `2026-11-03_Example_Hosting_AB_1495.00.pdf`; CSV cells starting with `=`, `+`, `-`, `@` are quoted as text (amounts excepted).
-- [ ] Implement; `cargo test -p pidge-engine receipts`; commit.
+- [x] Tests: `money` on `1 495,00`, `1,495.00`, `1.495,00`, `1495`, `1 495:-`, `-200,00`, no-break spaces; a total not in the text is marked `check: ["total"]`; an invented VAT number likewise; VAT 299 of 1 495 at 25 % passes and 400 does not; Ireland by address with VAT number `SE...` shows `Ireland (EU), VAT number SE`; neither gives `not stated`; two invoices from one mail both stay; type none is dropped; a credit note is negative; same supplier and number merge; order confirmation and invoice merge at 14 days and not at 15, nor at different amounts; `2026-11-03_Example_Hosting_AB_1495.00.pdf`; CSV cells starting with `=`, `+`, `-`, `@` are quoted as text (amounts excepted).
+- [x] Implement; `cargo test -p pidge-engine receipts`; commit.
 
 ### Task 3: Keeping readings, the chat model, the daily cap
 
@@ -68,8 +68,8 @@
 **Interfaces:**
 - Produces: `trait ReadingsStore { load() -> Result<Option<Readings>, String>; save(&Readings) }`, `type Readings = BTreeMap<String, Reading>` (key `account|id`), `FileReadings`, `MemoryReadings`; `User::set_readings(Arc<dyn ReadingsStore>)`, `set_reader(Option<Arc<dyn ReceiptReader>>)`, `reading(account, id)`, `keep_readings(Vec<(String, Reading)>)`, `forget_readings(account)`, `receipt_allowance(n) -> usize`; env `PIDGE_MCP_RECEIPTS_URL`.
 
-- [ ] Tests: kept across a new `User` on the same store; another schema version is not returned; disconnect removes only that mailbox; a store that cannot be read is never saved over; 200 a day, separate from the 150; config takes https only; the hosted blob path is per user hash; the server's chat client is given also to a user with their own key.
-- [ ] Implement (the blob code of `BlobPrefs` becomes a generic `BlobJson<T>` used by both); bicep container `receipts` and env var; `az bicep build`; commit.
+- [x] Tests: kept across a new `User` on the same store; another schema version is not returned; disconnect removes only that mailbox; a store that cannot be read is never saved over; 200 a day, separate from the 150; config takes https only; the hosted blob path is per user hash; the server's chat client is given also to a user with their own key.
+- [x] Implement (the blob code of `BlobPrefs` becomes a generic `BlobJson<T>` used by both); bicep container `receipts` and env var; `az bicep build`; commit.
 
 ### Task 4: `mail_receipts`
 
@@ -79,8 +79,8 @@
 - Consumes: Tasks 2 and 3.
 - Produces: operation `mail_receipts`; `pub(crate) async fn document_text(user, account, id, &Attachment) -> Result<String, String>`; `Output.data.receipts[]` with `id, date, supplier, what, total, vat, place, check, file, mails`.
 
-- [ ] Tests with a fake reader: the spec's three-row answer; a second call reads nothing; two calls at once read each mail once; over the budget the first line says the list is not complete, and the next call has the rest; no reader lists the mails and asks the agent; `text` puts the best match first; totals per currency count a merged purchase once; hidden instructions in an invoice come out only inside the schema's fields and wrapped; sent and junk mail left out; the log line has `purpose: receipt` and no content.
-- [ ] Implement; update recipe "Find the invoice from X / My receipts this year"; run the workspace tests; commit.
+- [x] Tests with a fake reader: the spec's three-row answer; a second call reads nothing; two calls at once read each mail once; over the budget the first line says the list is not complete, and the next call has the rest; no reader lists the mails and asks the agent; `text` puts the best match first; totals per currency count a merged purchase once; hidden instructions in an invoice come out only inside the schema's fields and wrapped; sent and junk mail left out; the log line has `purpose: receipt` and no content.
+- [x] Implement; update recipe "Find the invoice from X / My receipts this year"; run the workspace tests; commit.
 
 ### Task 5: The PDF page and renderer
 
@@ -89,8 +89,8 @@
 **Interfaces:**
 - Produces: `struct Page { html: String, pictures: Vec<(String, Picture)> }`, `fn page(msg, tz, pictures) -> Page`, `fn picture_urls(html) -> Wanted { remote: Vec<String>, inline: Vec<String> }`, `const RENDERER: &str`, `fn standalone_html(&Page) -> String`; hosted `pdf::render(bin, &Page, timeout) -> Result<Vec<u8>, ConvertError>`.
 
-- [ ] Tests: header fields are escaped; a plain-text mail keeps its line breaks; trackers of 1 by 1 are not wanted; `&amp;` in URLs is decoded; CSS `url()` and `background=` are found; the standalone page starts with a CSP that allows only `data:` pictures and inline style, and has no `meta refresh`; the child sees a scrubbed environment; a timeout leaves no files.
-- [ ] Implement. In the built image, with `--network none`: both mail fixtures and a page with a manifest picture render, and a URL outside the manifest is refused. Commit.
+- [x] Tests: header fields are escaped; a plain-text mail keeps its line breaks; trackers of 1 by 1 are not wanted; `&amp;` in URLs is decoded; CSS `url()` and `background=` are found; the standalone page starts with a CSP that allows only `data:` pictures and inline style, and has no `meta refresh`; the child sees a scrubbed environment; a timeout leaves no files.
+- [x] Implement. In the built image, with `--network none`: both mail fixtures and a page with a manifest picture render, and a URL outside the manifest is refused. Commit.
 
 ### Task 6: `mail_read save=pdf`
 
@@ -100,15 +100,15 @@
 - Consumes: Tasks 1 and 5.
 - Produces: `User::mail_pdf(account, id, pictures: bool) -> OpResult<MadePdf { bytes, missing, left_out }>`; `DownloadClaims.what: What` (`attachment` default, `mail_pdf { pictures }`, `bundle`) and `inline: bool`, both `#[serde(default)]`.
 
-- [ ] Tests: pictures on by default, off with `pictures=false`, off for junk unless `true`; a missing picture is counted in the answer; opening the link twice fetches pictures once; another user's link is refused; old links still work; `inline` is honoured only when the bytes begin with `%PDF-`; locally without WeasyPrint an `.html` is saved and the answer says how to get PDFs.
-- [ ] Implement; commit.
+- [x] Tests: pictures on by default, off with `pictures=false`, off for junk unless `true`; a missing picture is counted in the answer; opening the link twice fetches pictures once; another user's link is refused; old links still work; `inline` is honoured only when the bytes begin with `%PDF-`; locally without WeasyPrint an `.html` is saved and the answer says how to get PDFs.
+- [x] Implement; commit.
 
 ### Task 7: Show, Download, Download all
 
 **Files:** Modify `ops/mail_receipts.rs` (`save`: `show`, `file`, `zip`), `ctx.rs` (`Host::deliver_bundle`), `cards.rs`, `card.html`, `download.rs`, both hosts; `Cargo.toml` (`zip`).
 
-- [ ] Tests: the file name in the link and zip is `YYYY-MM-DD_Supplier_Amount.pdf`; a receipt that is the mail itself comes as a PDF; equal names get ` (2)`; the zip has `receipts.csv`; over 100 receipts or 50 MB says so instead of leaving some out in silence; another user's bundle is refused; the card has rows by `textContent` and its buttons ask for a link only when pressed, then `ui/open-link`, and show the link as text when the host refuses.
-- [ ] Implement; commit.
+- [x] Tests: the file name in the link and zip is `YYYY-MM-DD_Supplier_Amount.pdf`; a receipt that is the mail itself comes as a PDF; equal names get ` (2)`; the zip has `receipts.csv`; over 100 receipts or 50 MB says so instead of leaving some out in silence; another user's bundle is refused; the card has rows by `textContent` and its buttons ask for a link only when pressed, then `ui/open-link`, and show the link as text when the host refuses.
+- [x] Implement; commit.
 
 ### Task 8: Fixtures, live check, documents
 

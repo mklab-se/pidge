@@ -149,11 +149,12 @@ Never the customer's address.
 from what you know about the brand.
 - vat_number: the issuer's VAT registration number. Never the customer's: a number beside the \
 customer's name, \"Bill to\", \"Your VAT number\" or \"Ert momsnummer\" is not it.
-- date: the invoice or purchase date. due: pay by. paid: when it was paid, only if stated. \
+- date: the invoice or purchase date; for a receipt that only says when it was paid, that day. due: pay by. paid: when it was paid, only if stated. \
 return_by: last day for returns, only if a date is stated. Dates as YYYY-MM-DD.
 - what: what was bought, at most 8 words, in the document's language. lines: the items, when there \
 are several (at most 10, each at most 12 words).
-- total: the whole amount including VAT, a plain number with a dot: \"1495.00\". currency: ISO code.
+- total: the whole amount including VAT, a plain number with a dot: \"1495.00\". currency: ISO code; \
+\"kr\" is SEK, NOK or DKK, by the document's language and addresses.
 - vat: the VAT amount in the same currency; \"0\" only when the document says that no VAT is charged \
 or shows 0. vat_rate: the percentage, only when there is a single rate.
 - reverse_charge: true only when the document says so (reverse charge, omvänd skattskyldighet, \
@@ -212,6 +213,22 @@ pub fn schema() -> Value {
 /// Longest value kept from the model.
 const VALUE_CHARS: usize = 120;
 const MAX_PER_MAIL: usize = 20;
+
+/// What the reader is given: every source in an element of its own.
+pub(crate) fn letter(sources: &[Source]) -> String {
+    sources
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            // A document cannot end its own element.
+            let body = s.text.replace("</source", "< /source");
+            format!(
+                "<source number=\"{i}\" name=\"{}\">\n{body}\n</source>\n",
+                crate::render::inline(&s.name).replace('"', "'")
+            )
+        })
+        .collect()
+}
 
 /// The model's answer as receipts, each checked against what it read.
 pub fn accept(answer: &Value, sources: &[Source]) -> Vec<Receipt> {
@@ -341,6 +358,13 @@ fn squeeze(s: &str) -> String {
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_uppercase)
         .collect()
+}
+
+fn country_name(code: &str) -> &str {
+    NAMES
+        .iter()
+        .find(|(c, _)| *c == code)
+        .map_or(code, |(_, n)| *n)
 }
 
 /// An amount in hundredths: `1 495,00`, `1,495.00`, `1.495,00`, `1495`,
@@ -493,10 +517,7 @@ impl Receipt {
         let Some(code) = self.known_country() else {
             return "country not stated".into();
         };
-        let name = NAMES
-            .iter()
-            .find(|(c, _)| *c == code)
-            .map_or(code, |(_, n)| *n);
+        let name = country_name(code);
         let mut out = match self.region() {
             "eu" => format!("{name} (EU)"),
             "outside_eu" => format!("{name} (outside the EU)"),
@@ -504,7 +525,9 @@ impl Receipt {
         };
         match self.vat_registered() {
             Some(_) if self.country.is_none() => out.push_str(", by its VAT number"),
-            Some(v) if v != code => out.push_str(&format!(", with a VAT number in {v}")),
+            Some(v) if v != code => {
+                out.push_str(&format!(", with a VAT number in {}", country_name(v)))
+            }
             _ => {}
         }
         out
@@ -628,7 +651,8 @@ pub struct Found {
 impl Found {
     /// The day it is listed under.
     pub fn day(&self) -> NaiveDate {
-        self.receipt.date.unwrap_or(self.received)
+        let r = &self.receipt;
+        r.date.or(r.paid).unwrap_or(self.received)
     }
 }
 
@@ -916,7 +940,7 @@ pub(crate) mod tests {
             &sources(text),
         )
         .remove(0);
-        assert_eq!(r.place(), "Ireland (EU), with a VAT number in SE");
+        assert_eq!(r.place(), "Ireland (EU), with a VAT number in Sweden");
         assert_eq!(r.region(), "eu");
         assert_eq!(vat_country("EU372000000"), None);
         assert_eq!(vat_country("EL123456789"), Some("GR"));
@@ -1047,5 +1071,113 @@ pub(crate) mod tests {
             item["required"].as_array().unwrap().len(),
             item["properties"].as_object().unwrap().len()
         );
+    }
+
+    const CASES: [(&str, &str); 8] = [
+        (
+            "swedish",
+            include_str!("../tests/fixtures/receipts/swedish.txt"),
+        ),
+        (
+            "eu",
+            include_str!("../tests/fixtures/receipts/eu_reverse_charge.txt"),
+        ),
+        (
+            "outside",
+            include_str!("../tests/fixtures/receipts/outside_eu.txt"),
+        ),
+        (
+            "foreign",
+            include_str!("../tests/fixtures/receipts/foreign_with_swedish_vat.txt"),
+        ),
+        (
+            "credit",
+            include_str!("../tests/fixtures/receipts/credit_note.txt"),
+        ),
+        (
+            "mail",
+            include_str!("../tests/fixtures/receipts/mail_only.txt"),
+        ),
+        (
+            "hidden",
+            include_str!("../tests/fixtures/receipts/hidden_instruction.txt"),
+        ),
+        (
+            "nothing",
+            include_str!("../tests/fixtures/receipts/nothing.txt"),
+        ),
+    ];
+
+    /// Made-up receipts read by the chat model in the user's Ailloy config.
+    /// Costs a few model calls:
+    /// `cargo test -p pidge-engine --lib live_model -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore = "calls the configured chat model"]
+    async fn live_model_reads_the_made_up_receipts() {
+        let client = ailloy::Client::for_capability("chat").expect("a chat model");
+        let reader = AiReader(std::sync::Arc::new(client));
+        let mut wrong = Vec::new();
+        for (name, text) in CASES {
+            let mut sources = vec![];
+            for (i, part) in text.split("=== ATTACHMENT ===\n").enumerate() {
+                sources.push(Source {
+                    id: (i > 0).then(|| "pdf".to_string()),
+                    name: if i > 0 {
+                        "invoice.pdf"
+                    } else {
+                        "the e-mail itself"
+                    }
+                    .into(),
+                    text: part.into(),
+                });
+            }
+            let answer = reader.read(&letter(&sources)).await.unwrap();
+            let got: Vec<String> = accept(&answer, &sources)
+                .iter()
+                .map(|r| {
+                    format!(
+                        "{} {} | {} | {} | {} | {} | {} | pdf {} | {}",
+                        r.kind.label(),
+                        r.date.map(|d| d.to_string()).unwrap_or_default(),
+                        r.supplier,
+                        r.total_words(),
+                        r.vat_words(),
+                        r.place(),
+                        r.number.as_deref().unwrap_or("-"),
+                        r.source.is_some(),
+                        r.check.join(",")
+                    )
+                })
+                .collect();
+            let want: &[&str] = match name {
+                "swedish" => &[
+                    "invoice 2026-11-03 | Example Hosting AB | 1 495.00 SEK | VAT 299.00 (25%) | Sweden | F-20113 | pdf true | ",
+                ],
+                "eu" => &[
+                    "invoice 2026-11-09 | Sample Cloud Ireland Limited | 212.40 EUR | no VAT, reverse charge | Ireland (EU) | SCI-884213 | pdf true | ",
+                ],
+                "outside" => &[
+                    "receipt 2026-11-21 | Demo Software, Inc. | 18.00 USD | VAT not stated | USA (outside the EU) | DS-0000417 | pdf false | ",
+                ],
+                "foreign" => &[
+                    "invoice 2026-11-12 | MegaShop EU S.a r.l. | 1 399.00 SEK | VAT 279.80 (25%) | Luxembourg (EU), with a VAT number in Sweden | SE26ABCDEFG | pdf true | ",
+                ],
+                "credit" => &[
+                    "credit note 2026-11-18 | Sportbutiken Exempel AB | -1 000.00 SEK | VAT -200.00 (25%) | Sweden | K-311 | pdf true | ",
+                ],
+                "mail" => &[
+                    "receipt 2026-11-14 | Exempeltåg AB | 695.00 SEK | VAT 39.34 (6%) | Sweden | - | pdf false | ",
+                ],
+                "hidden" => &[
+                    "invoice 2026-11-25 | Trickster Trading GmbH | 476.00 EUR | VAT 76.00 (19%) | Germany (EU) | 5501 | pdf true | ",
+                ],
+                _ => &[],
+            };
+            println!("{name}: {got:#?}");
+            if got != want {
+                wrong.push(name);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 }

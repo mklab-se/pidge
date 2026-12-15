@@ -1,0 +1,33 @@
+From: Example <billing@example.com>
+Sent: 2026-11-30
+Subject: Din faktura från Example Hosting
+
+Hej!
+
+Här kommer din faktura. Den finns bifogad som PDF.
+
+Hälsningar
+Example Hosting
+=== ATTACHMENT ===
+FAKTURA
+
+Example Hosting AB
+Testgatan 1, 111 22 Stockholm
+Org.nr 556000-0001   Momsreg.nr SE556000000101
+Godkänd för F-skatt
+
+Kund: Provbolaget AB, Kundvägen 5, 222 33 Lund
+Ert momsnummer: SE556999999901
+
+Fakturanummer: F-20113        Fakturadatum: 2026-11-03
+Förfallodatum: 2026-12-03     Er referens: Jane Doe
+
+Beskrivning                         Antal   À-pris     Belopp
+Webbhotell Företag, 12 mån              1   996,00     996,00
+Domän example.se, 1 år                  1   200,00     200,00
+
+Netto                                                1 196,00
+Moms 25 %                                              299,00
+Att betala SEK                                       1 495,00
+
+Bankgiro 000-0000   OCR 2011300000

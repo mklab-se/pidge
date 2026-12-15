@@ -1,0 +1,18 @@
+From: Example <billing@example.com>
+Sent: 2026-11-30
+Subject: Kvitto på din resa
+
+Tack för att du reser med Exempeltåg!
+
+Kvitto
+Köpdatum: 2026-11-14 08:12
+Bokningsnummer: QX7RT2
+Lund C - Stockholm C, 20 november 2026, 1 vuxen, 2 klass
+
+Biljettpris   695,00 kr
+varav moms 6 %: 39,34 kr
+Betalt med Swish
+
+Biljetten är av- och ombokningsbar fram till avgång.
+
+Exempeltåg AB, 105 00 Stockholm. Org.nr 556000-0301. Momsreg.nr SE556000000301

@@ -1,0 +1,25 @@
+From: Example <billing@example.com>
+Sent: 2026-11-30
+Subject: Your receipt from Demo Software, Inc. #2417-5520
+
+Receipt from Demo Software, Inc.
+$18.00
+Paid November 21, 2026
+
+Receipt number 2417-5520
+Invoice number DS-0000417
+Payment method Visa - 4242
+
+API usage credit    Qty 1    $18.00
+Subtotal $18.00
+Total $18.00
+Amount paid $18.00
+
+Demo Software, Inc.
+1 Main Street, Suite 400
+San Francisco, California 94100
+United States
+
+Bill to
+Provbolaget AB, Lund, Sweden
+SE VAT SE556999999901
