@@ -49,6 +49,10 @@
 # them as repository variables/secrets to keep them):
 #   PIDGE_MCP_MIN_REPLICAS   default 1; 0 scales to zero
 #   PIDGE_GOOGLE_CLIENT_ID / PIDGE_GOOGLE_CLIENT_SECRET   optional, for Gmail
+#   PIDGE_MCP_AI_CONFIG      optional: the server's own AI, an Ailloy config
+#                            (YAML or one-line JSON) with no keys in it
+#   PIDGE_MCP_AI_KEY_SECRET  optional: a Key Vault secret with a TypeSafe key,
+#                            given to the server as TYPESAFE_API_KEY
 #
 # PIDGE_MCP_LEGACY_ISSUERS on the live app is carried over (plus whatever the
 # run adds), so a grace granted by an earlier cutover or revert isn't lost.
@@ -75,6 +79,9 @@ MIN_REPLICAS="${PIDGE_MCP_MIN_REPLICAS:-1}"
 GOOGLE_CLIENT_ID="${PIDGE_GOOGLE_CLIENT_ID:-}"
 GOOGLE_CLIENT_SECRET="${PIDGE_GOOGLE_CLIENT_SECRET:-}"
 CUTOVER_INPUT="${PIDGE_MCP_CUTOVER:-}"
+# Optional: the server's own AI (README, "The server's AI").
+AI_CONFIG="${PIDGE_MCP_AI_CONFIG:-}"
+AI_KEY_SECRET="${PIDGE_MCP_AI_KEY_SECRET:-}"
 SKIP_BUILD=false
 SKIP_ENTRA=false
 SKIP_CERTIFICATE=false
@@ -270,6 +277,7 @@ bind_custom_domain_certificate() {
       customDomain="$CUSTOM_DOMAIN" customDomainCertificateId="" \
       publicUrlOverride="$PUBLIC_URL_OVERRIDE" altHosts="$ALT_HOSTS" legacyIssuers="$LEGACY_ISSUERS" \
       minReplicas="$MIN_REPLICAS" googleClientId="$GOOGLE_CLIENT_ID" googleClientSecret="$GOOGLE_CLIENT_SECRET" \
+      aiConfig="$AI_CONFIG" aiTypesafeKeyName="$AI_KEY_SECRET" \
     --query properties.outputs -o json >/dev/null
 
   local existing_cert
@@ -323,6 +331,7 @@ PHASE3="$(az deployment group create \
     customDomain="$CUSTOM_DOMAIN" customDomainCertificateId="$CERT_ID" \
     publicUrlOverride="$PUBLIC_URL_OVERRIDE" altHosts="$ALT_HOSTS" legacyIssuers="$LEGACY_ISSUERS" \
     minReplicas="$MIN_REPLICAS" googleClientId="$GOOGLE_CLIENT_ID" googleClientSecret="$GOOGLE_CLIENT_SECRET" \
+      aiConfig="$AI_CONFIG" aiTypesafeKeyName="$AI_KEY_SECRET" \
   --query properties.outputs -o json)"
 PUBLIC_URL="$(jq -r .publicUrl.value <<<"$PHASE3")"
 APP_FQDN="$(jq -r .appFqdn.value <<<"$PHASE3")"

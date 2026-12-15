@@ -4,11 +4,31 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- **The hosted server has its own AI.** Every user without a key of their own gets mail sorted
+  and sends checked by the server's AI: an Ailloy config in `PIDGE_MCP_AI_CONFIG`, on
+  pidge.mklab.se Microsoft-Decision on Foundry through the server's managed identity (no key), with
+  TypeSafe Jev as fallback. A user's own key on `/ai` still comes first.
+
 ### Changed
 
+- Ailloy 5.0 (managed identity for Azure nodes).
 - When an app draws pidge's card, the agent is told not to repeat what the card shows and not to
   ask what its buttons ask. In ChatGPT a draft appeared twice (the card and the agent's text) with
   "not sent yet, shall I send it?" next to a Send button that had just sent it.
+
+### Fixed
+
+- **Searches for many things at once are fast again.** `A OR B OR C OR D` sent more requests to a
+  mailbox at once than Microsoft allows, so all of them waited: half of these searches took 4 to
+  10 s, and some answered before they were done. Searches now take turns with the mailbox's other
+  requests, three at a time.
+- Mail from another year shows its year ("27 Jan 2025"). Without it an agent took an old invoice
+  for one of this year, and searched for it in the wrong year.
+- Parcels: a shop's "on its way" and its later "ready to collect", and a shop's "sent with Early
+  Bird" and Early Bird's "delivered", are one parcel when no other fits. Theatre, concert and
+  museum orders are not parcels.
 
 ## [3.9.1] - 2026-12-07
 

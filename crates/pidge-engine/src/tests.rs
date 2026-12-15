@@ -40,6 +40,8 @@ struct Fake {
     draft_files: Mutex<Vec<Vec<String>>>,
     /// Attachments fetched from the mailbox.
     attachment_reads: Mutex<usize>,
+    searching: std::sync::atomic::AtomicUsize,
+    searches_at_once: std::sync::atomic::AtomicUsize,
 }
 
 pub(crate) const ME: &str = "me@example.se";
@@ -160,6 +162,11 @@ impl Provider for Fake {
         })
     }
     async fn search(&self, _q: &SearchQuery) -> ProviderResult<Vec<MailItem>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let now = self.searching.fetch_add(1, SeqCst) + 1;
+        self.searches_at_once.fetch_max(now, SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        self.searching.fetch_sub(1, SeqCst);
         Ok(self.found.lock().unwrap().clone())
     }
     async fn find_by_message_id(&self, message_id: &str) -> ProviderResult<Vec<MailItem>> {
@@ -1396,6 +1403,66 @@ async fn receipts_are_found_in_old_mail_and_what_else_the_search_found_is_listed
     );
     assert!(starts(also, &gd2), "{}", out.text);
     assert_eq!(out.data["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn many_alternatives_never_ask_one_mailbox_too_much_at_once() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (user, fake) = setup().await;
+    call(
+        &user,
+        "mail_find",
+        json!({ "text": "a1 OR b2 OR c3 OR d4 OR e5 OR f6", "folder": "any", "everywhere": true }),
+    )
+    .await
+    .unwrap();
+    let most = fake.searches_at_once.load(SeqCst);
+    assert!((1..=crate::ctx::LANES).contains(&most), "{most}");
+}
+
+#[tokio::test]
+async fn a_shop_and_its_carrier_without_numbers_are_one_parcel() {
+    let (user, fake) = setup().await;
+    let m = |id: &str, from: &str, subject: &str, age: i64| {
+        mail(id, from, subject, BulkHint::Focused, false, age)
+    };
+    fake.mail.lock().unwrap().extend([
+        m(
+            "a1x",
+            "info@design.example.com",
+            "Ditt paket är på väg!",
+            120,
+        ),
+        m(
+            "a2x",
+            "info@design.example.com",
+            "Glöm inte att hämta ditt paket!",
+            4,
+        ),
+        m(
+            "b1x",
+            "order@tools.example.com",
+            "Din order har skickats",
+            100,
+        ),
+        m(
+            "b2x",
+            "no-reply@earlybird.se",
+            "Ditt paket har levererats!",
+            20,
+        ),
+    ]);
+    fake.bodies.lock().unwrap().extend([(
+        "b1x".to_string(),
+        "Paketet levereras med Early Bird.".to_string(),
+    )]);
+    call(&user, "mail_inbox", json!({})).await.unwrap();
+    sorted(&user).await;
+    let out = call(&user, "mail_find", json!({ "kind": "delivery" }))
+        .await
+        .unwrap();
+    assert!(out.text.contains("Not here yet (1)"), "{}", out.text);
+    assert!(out.text.contains("Delivered (1)"), "{}", out.text);
 }
 
 #[tokio::test]

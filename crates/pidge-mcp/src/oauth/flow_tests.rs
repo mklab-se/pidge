@@ -109,6 +109,7 @@ async fn harness_with(upn: &str, mail: &str, oid: &str) -> Harness {
         legacy_issuers: Vec::new(),
         log_format: crate::config::LogFormat::Text,
         redirect_hosts: Vec::new(),
+        ai: None,
         engine: Default::default(),
     };
     let key = random_bytes(32);
@@ -162,6 +163,7 @@ async fn harness_with_hosts(alt_hosts: Vec<String>, legacy_issuers: Vec<String>)
         legacy_issuers: legacy_issuers.clone(),
         log_format: crate::config::LogFormat::Text,
         redirect_hosts: Vec::new(),
+        ai: None,
         engine: Default::default(),
     };
     let key = random_bytes(32);

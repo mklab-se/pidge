@@ -256,7 +256,11 @@ async fn run_find(user: Arc<User>, input: FindInput) -> OpResult<Output> {
                     limit,
                 };
                 let p = p.clone();
+                let user = user.clone();
                 searches.spawn(async move {
+                    // In turn with the mailbox's other reads: one request too
+                    // many at once and the mail service makes all of them wait.
+                    let _lane = user.lane(p.address()).await;
                     let found = p.search(&q).await;
                     (p.address().to_string(), found)
                 });
@@ -613,6 +617,7 @@ async fn parcels(
             p.status = Status::Delivered;
         }
     }
+    same_parcel_again(&mut merged);
     let unread = wanted.len() - texts.len().min(wanted.len());
     let mut text = String::new();
     for n in notes {
@@ -702,6 +707,62 @@ calendar_act action=create from_message=<id> puts an expected delivery in the ca
             "parcels": merged.iter().map(json_of).collect::<Vec<_>>(),
         }),
     )
+}
+
+/// Two mails about one parcel that share no number: the shop's "on its way"
+/// and its later "ready to collect", and the shop's "sent with X" and X's own
+/// "delivered". Only when there is one candidate: two parcels stay two.
+fn same_parcel_again(merged: &mut Vec<(crate::delivery::Parcel<'_>, crate::delivery::Details)>) {
+    use crate::delivery::{Status, from_carrier};
+    let domain = |p: &crate::delivery::Parcel<'_>| {
+        let from = p.mails[0].item.from.address.to_lowercase();
+        from.rsplit('@').next().unwrap_or("").to_string()
+    };
+    let soon = |a: DateTime<Utc>, b: DateTime<Utc>| b > a && b - a <= Duration::days(10);
+    let mut i = 0;
+    while i < merged.len() {
+        let (p, d) = &merged[i];
+        let open = matches!(p.status, Status::OnItsWay | Status::OutForDelivery);
+        if !open || from_carrier(&p.mails[0].item) || d.tracking.is_some() {
+            i += 1;
+            continue;
+        }
+        let (shop, at, carrier) = (domain(p), p.mails[0].item.received_at, d.carrier);
+        let later: Vec<usize> = merged
+            .iter()
+            .enumerate()
+            .filter(|(j, (q, e))| {
+                let news = q.mails[0].item.received_at;
+                *j != i
+                    && soon(at, news)
+                    && ((q.status == Status::ToCollect && domain(q) == shop)
+                        || (q.status == Status::Delivered
+                            && from_carrier(&q.mails[0].item)
+                            && carrier.is_some()
+                            && e.carrier == carrier))
+            })
+            .map(|(j, _)| j)
+            .collect();
+        // Another parcel it could as well be about.
+        let rivals = merged.iter().enumerate().any(|(j, (q, e))| {
+            j != i
+                && matches!(q.status, Status::OnItsWay | Status::OutForDelivery)
+                && !from_carrier(&q.mails[0].item)
+                && (domain(q) == shop || (carrier.is_some() && e.carrier == carrier))
+        });
+        let &[j] = later.as_slice() else {
+            i += 1;
+            continue;
+        };
+        if rivals {
+            i += 1;
+            continue;
+        }
+        let (p, d) = merged.remove(i);
+        let (q, e) = &mut merged[if j > i { j - 1 } else { j }];
+        q.mails.extend(p.mails);
+        *e = e.clone().or(&d);
+    }
 }
 
 /// A parcel not delivered by its mail but most likely here: no news for

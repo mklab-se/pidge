@@ -108,7 +108,7 @@ flowchart LR
     entra["Microsoft Entra ID<br/>login.microsoftonline.com/common<br/>app registration 'pidge' (public client, PKCE)"]
     graphapi["Microsoft Graph<br/>mail, calendar, mailbox settings"]
     google["Google OAuth + Gmail API<br/>+ Google Calendar API"]
-    ai["The user's AI provider<br/>(own key, via Ailloy)"]
+    ai["AI through Ailloy: the server's<br/>(Decision-1.1 on Foundry, Jev as fallback)<br/>or the user's own key"]
     gh["GitHub Actions<br/>Release workflow"]
   end
 

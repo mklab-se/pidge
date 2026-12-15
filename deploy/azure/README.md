@@ -487,6 +487,8 @@ permanently) and a recipe per common request.
 | `PIDGE_MCP_PREFS_DIR` | no | Preferences as files in a directory instead (development). Only one of the two; with neither, `<secrets dir>/prefs` when `PIDGE_MCP_SECRETS_DIR` is used, else a temp directory. |
 | `PIDGE_MCP_INDEX_DIR` | no | Directory for each user's SQLite index (`<hash>.db`), default `<temp>/pidge-index`. `main.bicep` sets `/tmp/pidge-index`. |
 | `PIDGE_GOOGLE_CLIENT_ID`, `PIDGE_GOOGLE_CLIENT_SECRET` | no | Google "Web application" OAuth client (redirect URI `<public url>/callback/google`) for Gmail mailboxes. Both or neither. |
+| `PIDGE_MCP_AI_CONFIG` | no | The server's own AI for users without a key of their own: an Ailloy config (YAML or one-line JSON) with `defaults.eval`, optionally `fallbacks.eval` and `defaults.chat`. No keys inline: `auth: { managed_identity: true }` for Azure nodes, `auth: { env: TYPESAFE_API_KEY }` for TypeSafe. A user's own key on `/ai` takes precedence. Deployed from the repository variable of the same name. |
+| `TYPESAFE_API_KEY` | no | A TypeSafe key for `PIDGE_MCP_AI_CONFIG`, from the Key Vault secret named by the repository variable `PIDGE_MCP_AI_KEY_SECRET` (a Container Apps Key Vault reference). |
 | `PORT` | no | Listen port, default 8080. |
 | `PIDGE_MCP_MARKITDOWN` | no | markitdown executable, default `markitdown` on `PATH`. |
 | `AZURE_CLIENT_ID` | Azure | Client id of the user-assigned managed identity used for Key Vault and Blob storage. |
@@ -496,6 +498,16 @@ permanently) and a recipe per common request.
 | `PIDGE_MCP_LOG_FORMAT` | no | `json` or `text`, default `json`. The deploy script always sets `json`. |
 | `PIDGE_MCP_REDIRECT_HOSTS` | no | Comma-separated extra hosts an OAuth client may use as its https redirect target (exact host match, no scheme, port or wildcard). Always allowed: `claude.ai`, `claude.com`, `chatgpt.com`, `teams.microsoft.com` and `global.consent.azure-apim.net` (Microsoft 365 Copilot), and loopback (`localhost`, `127.0.0.1`, `[::1]`, any port, http too). Checked at `/register` and `/authorize`. |
 | `RUST_LOG` | no | Log filter, default `info`. |
+
+### The server's AI
+
+The server sorts mail and checks sends with its own AI for every user who set no key of their
+own. On pidge.mklab.se: Microsoft-Decision (`Decision-1.1` on a Foundry resource)
+through the managed identity `id-pidge-mcp`, which has the "Cognitive Services User" role on that
+resource (granted once with `az role assignment create`, outside the template: the resource is in
+another resource group), with TypeSafe Jev as fallback (key in the Key Vault secret
+`server-ai-typesafe`). The config is the repository variable `PIDGE_MCP_AI_CONFIG`; change it with
+`gh variable set` and redeploy. A failover shows in the log as `server AI failed over`.
 
 ### Where state lives
 

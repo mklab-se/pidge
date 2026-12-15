@@ -61,6 +61,12 @@ param googleClientId string = ''
 @secure()
 param googleClientSecret string = ''
 
+@description('The server\'s own AI for users without a key of their own: an Ailloy config (YAML) with defaults.eval, optional fallbacks.eval and defaults.chat. Keys never inline: managed_identity, or env TYPESAFE_API_KEY (see aiTypesafeKeyName). Empty: only users\' own keys.')
+param aiConfig string = ''
+
+@description('Name of a Key Vault secret holding a TypeSafe key, given to the server as TYPESAFE_API_KEY for aiConfig. Empty: none.')
+param aiTypesafeKeyName string = ''
+
 var suffix = uniqueString(resourceGroup().id)
 var tags = {
   project: baseName
@@ -283,6 +289,19 @@ var googleEnv = !googleEnabled ? [] : [
   { name: 'PIDGE_GOOGLE_CLIENT_SECRET', secretRef: 'google-client-secret' }
 ]
 
+var aiSecrets = empty(aiTypesafeKeyName) ? [] : [
+  {
+    name: 'typesafe-api-key'
+    keyVaultUrl: '${vault.properties.vaultUri}secrets/${aiTypesafeKeyName}'
+    identity: identity.id
+  }
+]
+var aiEnv = concat(empty(aiConfig) ? [] : [
+  { name: 'PIDGE_MCP_AI_CONFIG', value: aiConfig }
+], empty(aiTypesafeKeyName) ? [] : [
+  { name: 'TYPESAFE_API_KEY', secretRef: 'typesafe-api-key' }
+])
+
 var publicUrl = empty(publicUrlOverride) ? 'https://${appName}.${containerEnv.properties.defaultDomain}' : publicUrlOverride
 
 resource app 'Microsoft.App/containerApps@2024-03-01' = if (!empty(image)) {
@@ -319,7 +338,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (!empty(image)) {
           identity: identity.id
         }
       ]
-      secrets: googleSecrets
+      secrets: concat(googleSecrets, aiSecrets)
     }
     template: {
       containers: [
@@ -344,7 +363,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = if (!empty(image)) {
             { name: 'PIDGE_MCP_ACTIVITY_URL', value: '${storage.properties.primaryEndpoints.blob}activity' }
             // The index is a cache rebuilt from the mailboxes: local disk is enough.
             { name: 'PIDGE_MCP_INDEX_DIR', value: '/tmp/pidge-index' }
-          ], googleEnv)
+          ], googleEnv, aiEnv)
           probes: [
             {
               type: 'Liveness'

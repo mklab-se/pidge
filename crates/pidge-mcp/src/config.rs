@@ -85,6 +85,13 @@ pub struct Config {
     /// Where the engine keeps each user's index and preferences, and the
     /// Google OAuth client for Gmail mailboxes.
     pub engine: EngineConfig,
+    /// The server's own AI, for every user without a key of their own: an
+    /// Ailloy config (YAML) whose `defaults.eval` (and `fallbacks.eval`)
+    /// answer eval and whose `defaults.chat`, when set, may be used for
+    /// what needs a language model. `PIDGE_MCP_AI_CONFIG`, default none.
+    /// Keys in it come from the environment (`auth: { env: ... }`) or the
+    /// managed identity, never inline.
+    pub ai: Option<ailloy::config::Config>,
 }
 
 /// Where a user's preferences (categories, rules, policy: small JSON) live.
@@ -156,6 +163,26 @@ pub fn markitdown_from_env() -> PathBuf {
     std::env::var_os("PIDGE_MCP_MARKITDOWN")
         .filter(|v| !v.is_empty())
         .map_or_else(|| PathBuf::from("markitdown"), PathBuf::from)
+}
+
+/// `PIDGE_MCP_AI_CONFIG`: an Ailloy config with an eval node, and no key
+/// written into it.
+fn parse_ai_config(yaml: &str) -> Result<ailloy::config::Config> {
+    let config: ailloy::config::Config =
+        serde_norway::from_str(yaml).context("PIDGE_MCP_AI_CONFIG is not a valid Ailloy config")?;
+    config
+        .default_eval_node()
+        .context("PIDGE_MCP_AI_CONFIG needs defaults.eval")?;
+    if config
+        .nodes
+        .values()
+        .any(|n| matches!(n.auth, Some(ailloy::config::Auth::ApiKey(_))))
+    {
+        bail!(
+            "PIDGE_MCP_AI_CONFIG must not hold keys: use auth: {{ env: ... }} or managed_identity"
+        );
+    }
+    Ok(config)
 }
 
 impl Config {
@@ -316,7 +343,15 @@ impl Config {
                 bail!("set both PIDGE_GOOGLE_CLIENT_ID and PIDGE_GOOGLE_CLIENT_SECRET, or neither")
             }
         };
+        let ai = match vars
+            .get("PIDGE_MCP_AI_CONFIG")
+            .filter(|v| !v.trim().is_empty())
+        {
+            Some(yaml) => Some(parse_ai_config(yaml)?),
+            None => None,
+        };
         Ok(Self {
+            ai,
             engine,
             markitdown,
             port,
@@ -400,6 +435,36 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_server_ai_config_is_read_and_holds_no_keys() {
+        let ok = "nodes:\n  microsoft-foundry/Decision-1.1:\n    provider: microsoft-foundry\n    model: Decision-1.1\n    endpoint: https://example.services.ai.azure.com\n    auth: { managed_identity: true }\n    capabilities: [eval]\n  typesafe/jev-latest:\n    provider: typesafe\n    model: jev-latest\n    auth: { env: TYPESAFE_API_KEY }\n    capabilities: [eval]\ndefaults:\n  eval: microsoft-foundry/Decision-1.1\nfallbacks:\n  eval: [typesafe/jev-latest]\n";
+        let mut vars = base_map();
+        vars.insert("PIDGE_MCP_AI_CONFIG".into(), ok.into());
+        let c = Config::from_map(&vars).unwrap();
+        let ai = c.ai.unwrap();
+        let fallbacks: Vec<&str> = ai
+            .fallback_nodes_for("eval")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(fallbacks, ["typesafe/jev-latest"]);
+
+        let no_eval = ok.replace("defaults:\n  eval: microsoft-foundry/Decision-1.1\n", "");
+        vars.insert("PIDGE_MCP_AI_CONFIG".into(), no_eval);
+        assert!(Config::from_map(&vars).is_err());
+
+        let inline = ok.replace("{ env: TYPESAFE_API_KEY }", "{ api_key: ts-secret }");
+        vars.insert("PIDGE_MCP_AI_CONFIG".into(), inline);
+        let e = Config::from_map(&vars).unwrap_err().to_string();
+        assert!(
+            e.contains("must not hold keys") && !e.contains("ts-secret"),
+            "{e}"
+        );
+
+        vars.remove("PIDGE_MCP_AI_CONFIG");
+        assert!(Config::from_map(&vars).unwrap().ai.is_none());
+    }
 
     fn base_map() -> HashMap<String, String> {
         HashMap::from([

@@ -156,7 +156,7 @@ impl Engines {
                 user
             }
         };
-        user.set_ai(ai.map(Arc::new));
+        user.set_ai(ai);
         self.users.lock().unwrap_or_else(|p| p.into_inner()).insert(
             key,
             Entry {
@@ -223,10 +223,13 @@ async fn providers(state: &SharedState, record: &UserRecord) -> Result<Vec<Arc<d
     Ok(out)
 }
 
-async fn ai_client(state: &AppState, signin: &str) -> Option<ailloy::Client> {
+/// The user's own key when they set one, else the server's AI.
+async fn ai_client(state: &AppState, signin: &str) -> Option<Arc<ailloy::Client>> {
     match crate::ai::load(&state.secrets, signin).await {
-        Ok(Some(secret)) => crate::ai::build_client(&secret, state.ai_endpoint.as_deref()).ok(),
-        _ => None,
+        Ok(Some(secret)) => crate::ai::build_client(&secret, state.ai_endpoint.as_deref())
+            .ok()
+            .map(Arc::new),
+        _ => state.server_ai.clone(),
     }
 }
 
@@ -619,8 +622,13 @@ impl Host for HostedHost {
         let state = self.state()?;
         let key = state.ai_links.issue(&self.signin);
         tracing::info!(user = %user_hash(&self.signin), "ai link issued");
+        let shared = if state.server_ai.is_some() {
+            "This pidge server already sorts mail with its own AI: the user needs no key. Only if they want their own instead:\n"
+        } else {
+            ""
+        };
         Ok(format!(
-            "Set up the user's own AI key by opening: {}/ai?state={key}  (valid {} minutes)\n\
+            "{shared}Set up the user's own AI key by opening: {}/ai?state={key}  (valid {} minutes)\n\
              The user picks the provider and pastes their API key on that page; never ask for the key in the chat.",
             state.config.base_url(),
             crate::ai_page::LINK_TTL.num_minutes()

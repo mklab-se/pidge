@@ -243,6 +243,7 @@ pub(crate) fn test_state(
         legacy_issuers: Vec::new(),
         log_format: crate::config::LogFormat::Text,
         redirect_hosts: Vec::new(),
+        ai: None,
         engine: EngineConfig {
             index_dir: secrets_dir.join("index"),
             prefs: PrefsBackend::Dir(secrets_dir.join("prefs")),

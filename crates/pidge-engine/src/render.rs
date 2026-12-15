@@ -2,7 +2,7 @@
 //! header fields, caps, times, and the item and event lines. Compact on
 //! purpose: tool output is read by models, and every character is a token.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use chrono_tz::Tz;
 use pidge_core::{Event, MessageFrom, ResponseStatus};
 
@@ -139,8 +139,11 @@ pub fn when(t: DateTime<Utc>, tz: Tz, now: DateTime<Utc>) -> String {
         local.format("%H:%M").to_string()
     } else if (today - d).num_days() < 7 && d <= today {
         local.format("%a %H:%M").to_string()
-    } else {
+    } else if d.year() == today.year() {
         local.format("%-d %b").to_string()
+    } else {
+        // Without it an agent takes an old mail for one of this year.
+        local.format("%-d %b %Y").to_string()
     }
 }
 
@@ -273,5 +276,9 @@ mod tests {
             .unwrap()
             .to_utc();
         assert_eq!(when(old, tz, now), "3 Oct");
+        let last_year = DateTime::parse_from_rfc3339("2025-01-27T08:14:00Z")
+            .unwrap()
+            .to_utc();
+        assert_eq!(when(last_year, tz, now), "27 Jan 2025");
     }
 }

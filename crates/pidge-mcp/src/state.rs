@@ -102,6 +102,8 @@ pub struct AppState {
     pub ai_links: crate::ai_page::AiLinks,
     /// A TypeSafe endpoint override: set only by tests (a mock server).
     pub ai_endpoint: Option<String>,
+    /// The server's own AI (`Config::ai`), for users without their own key.
+    pub server_ai: Option<Arc<ailloy::Client>>,
     /// Sign-in address → instants of that user's downloads in the last hour.
     pub downloads: Mutex<HashMap<String, Vec<Instant>>>,
     /// Bounds concurrent markitdown runs to [`CONVERSION_SLOTS`].
@@ -123,6 +125,23 @@ pub struct AppState {
 }
 
 pub type SharedState = Arc<AppState>;
+
+/// The eval client of the server's AI config, its fallbacks behind it; a
+/// failover shows in the log.
+fn server_ai(config: &ailloy::config::Config) -> Option<Arc<ailloy::Client>> {
+    match ailloy::Client::for_capability_in(config, "eval") {
+        Ok(client) => {
+            tracing::info!(nodes = ?client.node_ids(), "server AI ready");
+            Some(Arc::new(client.on_failover(|n| {
+                tracing::warn!(notice = ?n, "server AI failed over");
+            })))
+        }
+        Err(e) => {
+            tracing::error!(error = %e, "server AI could not be set up");
+            None
+        }
+    }
+}
 
 /// One [`AppState::generations`] entry.
 #[derive(Debug, Clone, Copy)]
@@ -147,7 +166,9 @@ impl AppState {
         token_backend: Arc<SecretTokenBackend>,
         secrets: SharedSecrets,
     ) -> Self {
+        let server_ai = config.ai.as_ref().and_then(server_ai);
         Self {
+            server_ai,
             config,
             signer,
             graph: Arc::new(graph),

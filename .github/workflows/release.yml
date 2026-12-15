@@ -405,6 +405,8 @@ jobs:
           PIDGE_MCP_MIN_REPLICAS: ${{ vars.PIDGE_MCP_MIN_REPLICAS }}
           PIDGE_GOOGLE_CLIENT_ID: ${{ vars.PIDGE_GOOGLE_CLIENT_ID }}
           PIDGE_GOOGLE_CLIENT_SECRET: ${{ secrets.PIDGE_GOOGLE_CLIENT_SECRET }}
+          PIDGE_MCP_AI_CONFIG: ${{ vars.PIDGE_MCP_AI_CONFIG }}
+          PIDGE_MCP_AI_KEY_SECRET: ${{ vars.PIDGE_MCP_AI_KEY_SECRET }}
 
       - name: Smoke test
         shell: bash

@@ -192,7 +192,8 @@ fn stage(text: &str) -> Option<Status> {
     }
 }
 
-fn from_carrier(m: &MailItem) -> bool {
+/// Sent by a carrier itself, not by a shop.
+pub fn from_carrier(m: &MailItem) -> bool {
     let domain = m
         .from
         .address
@@ -353,6 +354,13 @@ const NOT_SHIPPED: &[&str] = &[
     "hotell",
     "flight",
     "flyg",
+    "teater",
+    "theatre",
+    "kulturhus",
+    "konsert",
+    "concert",
+    "museum",
+    "museet",
 ];
 
 /// Does this mail confirm an order (not an invoice, not a shipment, not a
@@ -574,6 +582,10 @@ pub(crate) mod tests {
         assert!(!order(
             "info@example.com",
             "Tack för din beställning: biljett"
+        ));
+        assert!(!order(
+            "info@example.com",
+            "Orderbekräftelse - Stadsteatern"
         ));
     }
 

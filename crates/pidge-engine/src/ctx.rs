@@ -178,8 +178,9 @@ pub struct User {
     pub(crate) outbox_timer: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
-/// Requests one mailbox gets at a time (Microsoft allows four).
-const LANES: usize = 4;
+/// Requests one mailbox gets at a time. Microsoft allows four, and the sync
+/// between calls takes one: over the limit every request waits for seconds.
+pub(crate) const LANES: usize = 3;
 
 /// A message as read, with the attachments that are not inline.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
