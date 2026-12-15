@@ -43,6 +43,10 @@ pub struct AccountInfo {
     pub status: String,
 }
 
+/// What [`Host::convert_document`] answers when it has no time now: worth
+/// trying again, unlike a document that cannot be read.
+pub const CONVERTER_BUSY: &str = "the converter is busy; try again in a moment";
+
 /// What differs between frontends. One per user.
 #[async_trait]
 pub trait Host: Send + Sync {

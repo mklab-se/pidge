@@ -712,7 +712,7 @@ impl Host for HostedHost {
         let permit =
             tokio::time::timeout(Duration::from_secs(20), state.conversions.acquire()).await;
         let Ok(Ok(_permit)) = permit else {
-            return Some(Err("the converter is busy; try again in a moment".into()));
+            return Some(Err(pidge_engine::ctx::CONVERTER_BUSY.into()));
         };
         Some(
             crate::markitdown::convert(

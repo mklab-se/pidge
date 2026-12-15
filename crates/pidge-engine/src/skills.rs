@@ -81,6 +81,11 @@ const MAIL: &str = r#"# Finding, reading and writing mail
   tracking number, when it is expected and a tracking link as the mails say. That answer is enough:
   do not read the mails again. Say which are coming, when the last news was, and leave out what came
   long ago unless asked.
+- Receipts and invoices are `mail_receipts`: a period for bookkeeping (`since=2026-11-01
+  before=2026-12-01`), or `text="running shoes"` for the one to return. For bookkeeping tell all of
+  them with supplier, amount, VAT and country, and what is marked `check`; for a return tell the
+  one, with order number, payment and last day for returns. Never add a country, amount or VAT the
+  answer does not state.
 - "What's coming up?" in the mail is `happening=true`.
 - Not found? `everywhere=true` asks the mail service too (old mail, words deep in the text).
 - The preview is often enough. `mail_read` takes several ids in one call; `thread=true` reads a

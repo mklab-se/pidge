@@ -5,6 +5,7 @@ pub mod calendar;
 pub mod inbox;
 pub mod mail_act;
 pub mod mail_read;
+pub mod mail_receipts;
 pub mod mail_write;
 pub mod overview;
 pub mod settings;
@@ -33,6 +34,7 @@ pub fn all() -> Vec<OpDef> {
         inbox::inbox(),
         overview::overview(),
         mail_read::find(),
+        mail_receipts::receipts(),
         mail_read::read(),
         mail_act::act(),
         mail_write::draft(),

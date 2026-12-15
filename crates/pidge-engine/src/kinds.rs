@@ -139,6 +139,11 @@ const RECEIPT_WORDS: &[&str] = &[
 /// again (what rules, the user's AI and the harness said stays).
 pub const SIGNALS_VERSION: u32 = 2;
 
+/// Whether a subject or preview speaks of a receipt or an invoice.
+pub fn speaks_of_receipts(text: &str) -> bool {
+    has_any(&text.to_lowercase(), RECEIPT_WORDS)
+}
+
 const RECEIPT_SENDERS: &[&str] = &[
     "klarna.",
     "paypal.",

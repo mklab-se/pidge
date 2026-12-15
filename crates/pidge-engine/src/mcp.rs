@@ -174,10 +174,12 @@ fn takes_tasks(context: &RequestContext<RoleServer>) -> bool {
 }
 
 /// Calls that can take long enough to be a task: searching the whole
-/// mailbox, and reading an attachment (documents are converted).
+/// mailbox, reading an attachment (documents are converted), and reading
+/// receipts.
 fn long_running(name: &str, args: &Value) -> bool {
     match name {
         "mail_find" => args.get("everywhere").and_then(Value::as_bool) == Some(true),
+        "mail_receipts" => true,
         "mail_attachment" => args.get("mode").and_then(Value::as_str) != Some("save"),
         _ => false,
     }

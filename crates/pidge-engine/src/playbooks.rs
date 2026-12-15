@@ -64,8 +64,8 @@ pub const RECIPES: &[(&str, &str)] = &[
         "mail_find kind=delivery since=30d: one line per parcel with carrier, number, expected day and tracking link. That is the whole answer: no other search, no reading the mails.",
     ),
     (
-        "Find the invoice from X / My receipts this year / What did I pay for Y?",
-        "ONE mail_find kind=receipt from=X (text=Y, since=...) folder=any everywhere=true: it searches the whole mailbox, old mail too, and lists below what the same search found that pidge sorted otherwise, so no second search. Then mail_attachment for the PDF (read once, kept) or mail_read.",
+        "My receipts for November / Receipts for the bookkeeping / What did I pay for Y? / Find the receipt, I want to return it",
+        "ONE mail_receipts: a period (since=2026-11-01 before=2026-12-01) for bookkeeping, text=Y for one purchase. It reads the mails and their PDFs itself: date, supplier, what, amount, VAT, the supplier's country. No mail_find or mail_attachment first.",
     ),
     (
         "Delete all ads / Archive all receipts",
