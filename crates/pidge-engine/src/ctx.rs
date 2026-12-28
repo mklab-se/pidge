@@ -235,6 +235,8 @@ pub struct User {
     /// Reads in flight per mailbox: the mail service throttles a mailbox
     /// that is asked too much at once.
     lanes: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
+    /// Work under way that a second caller waits for instead of repeating.
+    once: std::sync::Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     /// The task that keeps the index current.
     pub(crate) keeper: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// One outbox timer at a time.
@@ -284,6 +286,7 @@ impl User {
             own_instructions: std::sync::Mutex::new(Vec::new()),
             last_call: AtomicI64::new(0),
             lanes: std::sync::Mutex::new(HashMap::new()),
+            once: std::sync::Mutex::new(HashMap::new()),
             keeper: std::sync::Mutex::new(None),
             outbox_timer: std::sync::Mutex::new(None),
         })
@@ -369,6 +372,24 @@ impl User {
                 .clone()
         };
         sem.acquire_owned().await.expect("lanes are never closed")
+    }
+
+    /// The turn to do the work named `key`: whoever comes while it is under
+    /// way waits here, and then finds it done (look again after the wait).
+    pub async fn once(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut once = self.once.lock().unwrap_or_else(|p| p.into_inner());
+            once.retain(|_, w| w.strong_count() > 0);
+            match once.get(key).and_then(std::sync::Weak::upgrade) {
+                Some(t) => t,
+                None => {
+                    let t = Arc::new(tokio::sync::Mutex::new(()));
+                    once.insert(key.to_string(), Arc::downgrade(&t));
+                    t
+                }
+            }
+        };
+        turn.lock_owned().await
     }
 
     /// A message with its attachments, read once and then kept in the index

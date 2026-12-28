@@ -778,3 +778,44 @@ async fn attachments_are_listed_from_the_full_payload_and_decoded() {
     assert_eq!(atts[1].content_id.as_deref(), Some("logo@x"));
     assert_eq!(p.attachment_bytes("m1", "ANGjdJ_1").await.unwrap(), b"PDF");
 }
+
+#[tokio::test]
+async fn an_event_is_changed_with_or_without_telling_its_attendees() {
+    for (quiet, send) in [(false, "all"), (true, "none")] {
+        let server = MockServer::start().await;
+        Mock::given(method("PATCH"))
+            .and(path("/calendar/calendars/primary/events/ev1"))
+            .and(query_param("sendUpdates", send))
+            .and(body_json(json!({"summary": "Show (doors 18.00)"})))
+            .respond_with(ok(json!({
+                "id": "ev1", "summary": "Show (doors 18.00)",
+                "start": {"dateTime": "2026-11-05T10:00:00+01:00"},
+                "end": {"dateTime": "2026-11-05T11:00:00+01:00"},
+                "organizer": {"email": ME, "self": true},
+                "attendees": [{"email": "bob@example.com"}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/calendar/calendars/primary/events"))
+            .and(query_param("maxResults", "1"))
+            .respond_with(ok(json!({"timeZone": "UTC", "items": []})))
+            .mount(&server)
+            .await;
+        let p = provider(&server);
+        assert!(p.quiet_updates());
+        let e = p
+            .update_event(
+                "ev1",
+                &pidge_core::provider::EventPatch {
+                    title: Some("Show (doors 18.00)".into()),
+                    quiet,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(e.subject, "Show (doors 18.00)");
+    }
+}

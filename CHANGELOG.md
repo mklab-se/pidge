@@ -2,6 +2,39 @@
 
 All notable changes to this project will be documented in this file.
 
+## [3.12.0] - 2026-12-28
+
+From two weeks of the activity log (527 calls, one error).
+
+### Changed
+
+- **PDF attachments are read in a fraction of a second.** A PDF's text now comes from `pdftotext`
+  (poppler): 0.01 to 0.2 s for the invoices tried, where markitdown took 3 to 12 s and was almost
+  half of all the waiting in the log. markitdown still reads everything else, and a PDF `pdftotext`
+  finds no text in. On the server it runs inside the same fence as markitdown; on your own
+  computer pidge uses `pdftotext` when it is installed (`brew install poppler`), and it is enough
+  on its own for PDFs.
+- **A calendar plan waits three days, not fifteen minutes**, and asking for the same change again
+  gives the same plan back. The log had a title change asked for one day and agreed to the next,
+  when its plan was long gone.
+- **The instructions put first what an agent cannot do without.** Some programs keep only the first
+  2,000 characters of a server's instructions; the receipt list, parcels and sending came after
+  that. A test now keeps them before it.
+- `mail_find` for invoices or receipts points to `mail_receipts`, which nobody had called.
+
+### Added
+
+- `calendar_act action=update notify=false` changes an event without e-mailing its attendees, and
+  so without a plan, where the calendar can do that (Google's). A Microsoft calendar always tells
+  them: there the plan says so.
+
+### Fixed
+
+- The same attachment asked for twice at once was converted twice. The second call now waits for
+  the first one's text.
+- `mail_act` with ids and their mailbox named was refused ("give ids or selector fields, not
+  both"). The mailbox is ignored: the ids say where they are.
+
 ## [3.11.0] - 2026-12-15
 
 ### Added

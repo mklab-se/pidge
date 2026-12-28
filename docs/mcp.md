@@ -380,7 +380,7 @@ for domain changes.
   [Logs](../deploy/azure/README.md#logs) for the two structured events
   (`http_request`, `tool_call`) and example KQL queries against Azure Log
   Analytics.
-- **Check markitdown conversion** without starting the server:
+- **Check document conversion** (pdftotext for a PDF, markitdown for the rest) without starting the server:
   ```bash
   pidge-mcp --convert-check sample.pdf
   ```

@@ -308,6 +308,10 @@ pub struct EventPatch {
     pub body: Option<String>,
     pub attendees: Option<Vec<MessageFrom>>,
     pub online_meeting: Option<bool>,
+    /// Change it without e-mailing the attendees. Only a provider whose
+    /// [`Provider::quiet_updates`] is true can; the others tell them anyway.
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 /// An answer to an invitation.
@@ -369,6 +373,11 @@ pub trait Provider: Send + Sync {
     fn kind(&self) -> ProviderKind;
     /// The mailbox address.
     fn address(&self) -> &str;
+    /// Whether an event with attendees can be changed without the calendar
+    /// e-mailing them ([`EventPatch::quiet`]).
+    fn quiet_updates(&self) -> bool {
+        false
+    }
 
     // ---- mail -------------------------------------------------------------
 

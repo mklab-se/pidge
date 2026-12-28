@@ -45,8 +45,13 @@ async fn main() -> Result<()> {
     let args: Vec<std::path::PathBuf> = std::env::args_os().skip(1).map(Into::into).collect();
     let checked = match args.iter().map(|a| a.as_path()).collect::<Vec<_>>()[..] {
         [flag, path] if flag.as_os_str() == "--convert-check" => {
-            let bin = config::markitdown_from_env();
-            let chars = markitdown::convert_check(&bin, path).await;
+            let (markitdown, pdftotext) =
+                (config::markitdown_from_env(), config::pdftotext_from_env());
+            let with = markitdown::Converters {
+                markitdown: &markitdown,
+                pdftotext: &pdftotext,
+            };
+            let chars = markitdown::convert_check(with, path).await;
             Some(chars.map(|n| format!("converted {n} chars")))
         }
         [flag, path, out] if flag.as_os_str() == "--pdf-check" => {

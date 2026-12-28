@@ -29,6 +29,49 @@ fn defuse_tag(text: &str) -> String {
     out
 }
 
+/// The text `pdftotext -layout` found in a PDF, tidied for reading: what
+/// stood side by side stays on one line, two spaces apart, without the page's
+/// margins and gaps. `None` when the PDF has no text to speak of (a scan):
+/// then another converter may try.
+pub fn pdf_text(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len() / 2);
+    let mut blank = true;
+    for line in raw.split(['\n', '\u{c}']) {
+        let line = line.trim();
+        if line.is_empty() {
+            if !blank {
+                out.push('\n');
+            }
+            blank = true;
+            continue;
+        }
+        let mut spaces = 0;
+        for c in line.chars() {
+            if c == ' ' || c == '\t' || c == '\u{a0}' {
+                spaces += 1;
+                continue;
+            }
+            match spaces {
+                0 => {}
+                1 => out.push(' '),
+                _ => out.push_str("  "),
+            }
+            spaces = 0;
+            if !c.is_control() {
+                out.push(c);
+            }
+        }
+        out.push('\n');
+        blank = false;
+    }
+    let out = out.trim_end().to_string();
+    (out.chars().filter(|c| c.is_alphanumeric()).count() >= PDF_TEXT_MIN).then_some(out)
+}
+
+/// Fewer letters and digits than this in a whole PDF is a scan with a stamp,
+/// not a document with text.
+const PDF_TEXT_MIN: usize = 16;
+
 /// At most `max_chars` characters of `text`, with a marker when cut.
 pub fn cap(text: &str, max_chars: usize) -> String {
     match text.char_indices().nth(max_chars) {
@@ -238,6 +281,23 @@ pub fn event_line(handle: &str, e: &Event, tz: Tz, show_account: bool) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_text_keeps_what_stood_side_by_side_together_and_drops_the_gaps() {
+        let raw = "                                         Sida 1 (1)\n\n\n\nMottagare        SKATTEVERKET      Clearingnummer         8327-9\n   Att betala\u{a0}1 495,00 kr   \n\u{c}Sida 2\n\n";
+        assert_eq!(
+            pdf_text(raw).unwrap(),
+            "Sida 1 (1)\n\nMottagare  SKATTEVERKET  Clearingnummer  8327-9\nAtt betala 1 495,00 kr\n\nSida 2"
+        );
+    }
+
+    #[test]
+    fn a_pdf_with_next_to_no_text_is_a_scan() {
+        assert_eq!(pdf_text(""), None);
+        assert_eq!(pdf_text("\u{c}\u{c}\n   \n"), None);
+        assert_eq!(pdf_text("  Page 1 \u{c}"), None);
+        assert!(pdf_text("Faktura F-20113, 1 495 kr").is_some());
+    }
 
     #[test]
     fn untrusted_defuses_any_spelling_of_the_tag() {

@@ -738,8 +738,11 @@ impl Host for HostedHost {
             return Some(Err(pidge_engine::ctx::CONVERTER_BUSY.into()));
         };
         Some(
-            crate::markitdown::convert(
-                &state.config.markitdown,
+            crate::markitdown::to_text(
+                crate::markitdown::Converters {
+                    markitdown: &state.config.markitdown,
+                    pdftotext: &state.config.pdftotext,
+                },
                 &bytes,
                 name,
                 crate::markitdown::CONVERT_TIMEOUT,

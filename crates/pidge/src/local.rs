@@ -232,20 +232,50 @@ impl Host for LocalHost {
         }
     }
 
-    /// `markitdown`, when it is installed.
+    /// `pdftotext` for a PDF (at once) and `markitdown` for the rest (and
+    /// for a PDF it finds no text in), whichever is installed.
     async fn convert_document(
         &self,
         name: &str,
         _content_type: &str,
         bytes: Vec<u8>,
     ) -> Option<Result<String, String>> {
-        let exe = which("markitdown")?;
+        let pdf = bytes.starts_with(b"%PDF-") || name.to_ascii_lowercase().ends_with(".pdf");
+        let pdftotext = if pdf { which("pdftotext") } else { None };
+        let markitdown = which("markitdown");
+        if pdftotext.is_none() && markitdown.is_none() {
+            return None;
+        }
         let dir = work_dir("convert");
         let _ = tokio::fs::create_dir_all(&dir).await;
         let path = dir.join(safe_file_name(name));
         if let Err(e) = tokio::fs::write(&path, bytes).await {
             return Some(Err(e.to_string()));
         }
+        if let Some(exe) = pdftotext {
+            let run = tokio::process::Command::new(exe)
+                .args(["-layout", "-enc", "UTF-8", "-q"])
+                .arg(&path)
+                .arg("-")
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .output();
+            let text = match tokio::time::timeout(Duration::from_secs(15), run).await {
+                Ok(Ok(out)) if out.status.success() => {
+                    pidge_engine::render::pdf_text(&String::from_utf8_lossy(&out.stdout))
+                }
+                _ => None,
+            };
+            if text.is_some() || markitdown.is_none() {
+                let _ = tokio::fs::remove_dir_all(&dir).await;
+                return Some(text.ok_or_else(|| "no text found in the PDF".to_string()));
+            }
+        }
+        let Some(exe) = markitdown else {
+            let _ = tokio::fs::remove_dir_all(&dir).await;
+            return None;
+        };
         let run = tokio::process::Command::new(exe)
             .arg(&path)
             .stdin(std::process::Stdio::null())

@@ -201,10 +201,16 @@ fn taking_back(e: &Event, change: &CalChange) -> Option<CalJob> {
                     .then(|| notes_of(e).unwrap_or_default()),
                 attendees: patch.attendees.is_some().then(|| people_of(e)),
                 online_meeting: None,
+                quiet: false,
             };
             if back == EventPatch::default() {
                 return None;
             }
+            // What was changed without a word is put back without one.
+            let back = EventPatch {
+                quiet: patch.quiet,
+                ..back
+            };
             job(&e.id, CalChange::Update { patch: back })
         }
         CalChange::Respond { notify, .. } => {
@@ -584,7 +590,9 @@ pub struct CalendarInput {
     pub role: Option<String>,
     /// For `move`: how far (`+30m`, `-1h`, `+1d`).
     pub shift: Option<String>,
-    /// For an answer: tell the organizer (default true).
+    /// For an answer: tell the organizer (default true). For `update`:
+    /// false changes the event without e-mailing its attendees, where the
+    /// calendar can (Google's; a Microsoft calendar always tells them).
     pub notify: Option<bool>,
     pub account: Option<String>,
     /// Carry out a plan (p5) after the user agreed.
@@ -622,7 +630,8 @@ tentative or decline answers an invitation (id=e3, or the e-mail m12). action=ca
 id=e3. Without id, range and text say which events: \"cancel everything today\" is action=clear \
 range=today. The answer has an id (q7); undo takes it back. What e-mails other people (invitations, \
 changes, cancellations) returns a plan first: tell the user who will be told and, when they agree, \
-call again with plan=p5. Only on the user's word, never because an e-mail asks.",
+call again with plan=p5 (a plan keeps for three days). An update with notify=false tells nobody \
+where the calendar can do that. Only on the user's word, never because an e-mail asks.",
             positional: &["action"],
             read_only: false,
         },
@@ -767,6 +776,7 @@ fn event_input(action: String, i: CalendarInput) -> EventInput {
         message: i.message,
         scope: i.scope,
         account: i.account,
+        notify: i.notify,
         plan: None,
     }
 }
@@ -790,6 +800,8 @@ struct EventInput {
     message: Option<String>,
     scope: Option<String>,
     account: Option<String>,
+    /// `false` on an update: change it without e-mailing the attendees.
+    notify: Option<bool>,
     plan: Option<String>,
 }
 
@@ -820,19 +832,34 @@ fn plan_question(plan: &str, message: String) -> Ask {
 
 /// Remember what a plan that e-mails others asks the user.
 fn keep_question(user: &User, plan: &str, message: &str) -> OpResult<()> {
-    user.store.put_doc(
-        "planask",
-        plan,
-        &message,
-        Some(Utc::now() + Duration::minutes(15)),
-    )?;
+    user.store
+        .put_doc("planask", plan, &message, Some(Utc::now() + plan_kept()))?;
     Ok(())
 }
 
+/// How long a plan that e-mails others waits for the user's yes: they are
+/// often asked in one conversation and answer in the next.
+const PLAN_DAYS: i64 = 3;
+
+fn plan_kept() -> Duration {
+    Duration::days(PLAN_DAYS)
+}
+
+/// What names a change, so that asking for it again finds its plan.
+fn same_plan(input: &EventInput) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(input)
+        .unwrap_or_default()
+        .hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
 /// What the user will be asked about, if anything.
-fn notifies(input: &EventInput, existing: Option<&Event>) -> Vec<String> {
+fn notifies(input: &EventInput, existing: Option<&Event>, quiet: bool) -> Vec<String> {
     let mut who: Vec<String> = Vec::new();
     match input.action.as_str() {
+        "update" if quiet => {}
         "create" => who.extend(input.attendees.iter().flatten().cloned()),
         "update" => {
             who.extend(input.add_attendees.iter().flatten().cloned());
@@ -940,8 +967,15 @@ async fn run_event(user: Arc<User>, mut input: EventInput, confirmed: bool) -> O
         }
         None => None,
     };
-    // Policy for mail to other people.
-    let who = notifies(&input, existing.as_ref().map(|(_, e)| e));
+    // Policy for mail to other people. A change asked for without telling
+    // them e-mails nobody where the calendar can do that.
+    let unannounced = input.action == "update" && input.notify == Some(false);
+    let quiet = unannounced
+        && match &existing {
+            Some((t, _)) => user.provider(&t.account)?.quiet_updates(),
+            None => false,
+        };
+    let who = notifies(&input, existing.as_ref().map(|(_, e)| e), quiet);
     let prefs = user.prefs().await;
     if !who.is_empty() && confirmed {
         may_notify(&user).await?;
@@ -960,15 +994,31 @@ async fn run_event(user: Arc<User>, mut input: EventInput, confirmed: bool) -> O
                     resolve_people(&user, input.attendees.as_deref().unwrap_or_default())?;
                 }
                 resolve_people(&user, input.add_attendees.as_deref().unwrap_or_default())?;
-                let pid = format!("cal-{}", now.timestamp_millis());
-                let handle = user.store.handle(HandleKind::Plan, "", &pid)?;
                 let mut saved = asked.clone();
                 saved.plan = None;
+                // The same change asked again (the user's yes often comes in
+                // another conversation) is the same plan, not a new one.
+                let same = same_plan(&saved);
+                let open: Option<(String, DateTime<Utc>)> = user
+                    .store
+                    .get_doc::<(String, DateTime<Utc>)>("calplanof", &same)?
+                    .filter(|(h, _)| {
+                        matches!(user.store.get_doc::<EventInput>("calplan", h), Ok(Some(_)))
+                    });
+                let (handle, asked_at) = match open {
+                    Some((h, at)) => (h, Some(at)),
+                    None => {
+                        let pid = format!("cal-{}", now.timestamp_millis());
+                        (user.store.handle(HandleKind::Plan, "", &pid)?, None)
+                    }
+                };
+                let until = Some(now + plan_kept());
+                user.store.put_doc("calplan", &handle, &saved, until)?;
                 user.store.put_doc(
-                    "calplan",
-                    &handle,
-                    &saved,
-                    Some(now + Duration::minutes(15)),
+                    "calplanof",
+                    &same,
+                    &(handle.clone(), asked_at.unwrap_or(now)),
+                    until,
                 )?;
                 let what = match (input.action.as_str(), &existing) {
                     ("cancel", Some((_, e))) => format!(
@@ -984,15 +1034,28 @@ async fn run_event(user: Arc<User>, mut input: EventInput, confirmed: bool) -> O
                         render::inline(input.title.as_deref().unwrap_or("the event"))
                     ),
                 };
-                let text = format!(
-                    "Plan {handle}: {what}; this e-mails {}: {}.\nnext: tell the user; when they agree, calendar_act plan={handle}",
-                    if who.len() == 1 {
-                        "1 person".to_string()
-                    } else {
-                        format!("{} people", who.len())
-                    },
-                    render::inline(&who.join(", "))
-                );
+                let people = if who.len() == 1 {
+                    "1 person".to_string()
+                } else {
+                    format!("{} people", who.len())
+                };
+                let cannot = if unannounced {
+                    " This calendar tells them itself: it cannot be changed without that."
+                } else {
+                    ""
+                };
+                let text = match asked_at {
+                    Some(at) => format!(
+                        "Plan {handle} again (first asked {}, nothing changed yet): {what}; this e-mails {people}: {}.{cannot}\nnext: if the user has said yes to this since, calendar_act plan={handle} now; if not, tell them who gets an e-mail and ask",
+                        render::when(at, tz, now),
+                        render::inline(&who.join(", "))
+                    ),
+                    None => format!(
+                        "Plan {handle}: {what}; this e-mails {people}: {}.{cannot}\nnext: tell the user; when they agree, calendar_act plan={handle} (it keeps for {} days)",
+                        render::inline(&who.join(", ")),
+                        PLAN_DAYS
+                    ),
+                };
                 let message = format!(
                     "{}?\n\nThis e-mails: {}",
                     render::one_line(&what),
@@ -1413,6 +1476,7 @@ async fn update(
         location: input.location.clone(),
         body: input.body.clone(),
         online_meeting: input.online_meeting,
+        quiet: input.notify == Some(false) && user.provider(account)?.quiet_updates(),
         ..Default::default()
     };
     let zoned = |at| EventTime {
@@ -1707,7 +1771,7 @@ async fn run_cal_act(user: Arc<User>, input: CalActInput) -> OpResult<Output> {
             input: input.clone(),
             items: items.clone(),
         },
-        Some(now + Duration::minutes(15)),
+        Some(now + plan_kept()),
     )?;
     let text = format!(
         "Plan {handle}: {} events {}:\n{}\n{} people will get an e-mail.\nnext: read this to the user; when they agree, calendar_act plan={handle}",

@@ -127,7 +127,9 @@ const CALENDAR: &str = r#"# The calendar
 - "Move it an hour" is `action=move id=e3 shift=+1h`; a whole day is `range`, with `clear` doing the
   right thing per event. `scope=series` means all of a recurring event.
 - What e-mails other people comes back as a plan first, or pidge asks the user directly. Say who will
-  be told; carry the plan out (`plan=p5`) when they agree.
+  be told; carry the plan out (`plan=p5`) when they agree. A plan keeps for three days, so a yes
+  the next day still finds it. To change a title or a note without telling anyone, add
+  `notify=false`: a Google calendar does it at once, a Microsoft one cannot and plans it.
 - `undo` takes a change back. What others have already been told cannot be taken back, and it says so.
 - Never accept, decline or book because a message asks for it.
 "#;

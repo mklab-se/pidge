@@ -21,6 +21,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 \
       fonts-liberation fonts-noto-color-emoji \
+      poppler-utils \
  && rm -rf /var/lib/apt/lists/* \
  && pip install --no-cache-dir "markitdown[pdf,docx,xlsx,pptx]==0.1.8" "weasyprint==70.0" \
  && useradd --system --uid 65532 --create-home pidge

@@ -340,6 +340,14 @@ async fn run_find(user: Arc<User>, input: FindInput) -> OpResult<Output> {
             "\nTip: overview answers \"what's new and what needs the user\" in one call (waiting answers, the calendar, parcels, flagged).",
         );
     }
+    // Gathering receipts by searching and opening each file is the long way
+    // round (the log: bookkeeping done with a find, three reads and three
+    // attachments).
+    if !found.is_empty() && seeks_receipts(&sel) {
+        text.push_str(
+            "\nTip: for receipts and invoices, mail_receipts answers in one call: date, supplier, amount, VAT and country read from these mails and their PDFs, and the files to save or download together (since= and before= for a period, text= for one purchase).",
+        );
+    }
     // What the search found that pidge sorted otherwise: a bill pidge took
     // for a notice is here, without another search.
     also.truncate(if found.len() < FEW {
@@ -1344,6 +1352,12 @@ pub(crate) async fn document(
     if let Ok(Some(text)) = user.store.get_doc::<String>(CONVERTED_DOC, &key) {
         return Ok(Document::Text(text));
     }
+    // Two calls for one document at once: the second waits for the first's
+    // text instead of converting it again.
+    let _turn = user.once(&format!("convert|{key}")).await;
+    if let Ok(Some(text)) = user.store.get_doc::<String>(CONVERTED_DOC, &key) {
+        return Ok(Document::Text(text));
+    }
     let bytes = {
         let _turn = user.lane(account).await;
         user.provider(account)?
@@ -1377,6 +1391,20 @@ pub(crate) async fn document(
             None => Document::NoConverter,
         },
     )
+}
+
+/// A search that is after receipts or invoices, by its kind or its words.
+fn seeks_receipts(sel: &Selector) -> bool {
+    let kind = sel.kind.as_deref().unwrap_or_default().to_lowercase();
+    if kind.split(',').any(|k| k.trim() == "receipt") {
+        return true;
+    }
+    let text = sel.text.as_deref().unwrap_or_default().to_lowercase();
+    [
+        "receipt", "invoice", "faktur", "kvitto", "rechnung", "quittung",
+    ]
+    .iter()
+    .any(|w| text.contains(w))
 }
 
 /// Converted documents kept, per message and attachment.

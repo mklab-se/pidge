@@ -705,6 +705,10 @@ impl Provider for GmailProvider {
         self.account()
     }
 
+    fn quiet_updates(&self) -> bool {
+        true
+    }
+
     async fn sync_mail(
         &self,
         since: DateTime<Utc>,
@@ -1153,7 +1157,8 @@ impl Provider for GmailProvider {
             Vec::new()
         };
         let body = calendar::patch_body(patch, &current, &make_random(16));
-        let mut q: Vec<(&str, String)> = vec![("sendUpdates", "all".into())];
+        let send = if patch.quiet { "none" } else { "all" };
+        let mut q: Vec<(&str, String)> = vec![("sendUpdates", send.into())];
         if calendar::touches_conference(patch) {
             q.push(("conferenceDataVersion", "1".into()));
         }

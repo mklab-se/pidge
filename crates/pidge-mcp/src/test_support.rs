@@ -239,6 +239,8 @@ pub(crate) fn test_state(
             dir: secrets_dir.to_path_buf(),
         },
         markitdown: crate::markitdown::tests::FAKE.into(),
+        // Not there: a PDF goes to the stand-in for markitdown, as before.
+        pdftotext: "/nonexistent/pidge/pdftotext".into(),
         python: crate::pdf::tests::FAKE.into(),
         alt_hosts: Vec::new(),
         legacy_issuers: Vec::new(),

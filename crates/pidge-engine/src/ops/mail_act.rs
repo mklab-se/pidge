@@ -368,7 +368,12 @@ pub(crate) async fn allowed(user: &User, a: &Action, n: usize, named: bool) -> O
 async fn one(user: &Arc<User>, input: &ActInput) -> OpResult<Output> {
     let a = top_action(input)?;
     let by_ids = a.ids.as_ref().is_some_and(|v| !v.is_empty());
-    let by_selector = !input.selector.is_empty();
+    // Ids say which mailbox they are in: naming it as well changes nothing.
+    let by_selector = !Selector {
+        account: None,
+        ..input.selector.clone()
+    }
+    .is_empty();
     if by_ids && by_selector {
         return Err(OpError::usage("give ids or selector fields, not both"));
     }

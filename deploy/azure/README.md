@@ -493,6 +493,7 @@ permanently) and a recipe per common request.
 | `TYPESAFE_API_KEY` | no | A TypeSafe key for `PIDGE_MCP_AI_CONFIG`, from the Key Vault secret named by the repository variable `PIDGE_MCP_AI_KEY_SECRET` (a Container Apps Key Vault reference). |
 | `PORT` | no | Listen port, default 8080. |
 | `PIDGE_MCP_MARKITDOWN` | no | markitdown executable, default `markitdown` on `PATH`. |
+| `PIDGE_MCP_PDFTOTEXT` | no | `pdftotext` (poppler-utils), which reads PDFs far faster than markitdown; default `pdftotext` on `PATH`. Without it markitdown reads PDFs too. |
 | `PIDGE_MCP_PYTHON` | no | The Python that has WeasyPrint, default `python3` on `PATH`. |
 | `AZURE_CLIENT_ID` | Azure | Client id of the user-assigned managed identity used for Key Vault and Blob storage. |
 | `PIDGE_CLIENT_ID` | no | Overrides the pidge Entra app id compiled into `pidge-client`. |
@@ -525,7 +526,7 @@ On a user's first call after 2.0, if they have no preferences yet, their
 1.x review categories (with rules and examples), timezone, default sender
 and trusted senders (as VIPs) are carried over from the user record.
 
-## markitdown
+## markitdown and pdftotext
 
 `mail_attachment` converts documents with Microsoft's `markitdown`, run as a
 subprocess. The image is built on `python:3.13-slim-bookworm` with
@@ -533,6 +534,11 @@ subprocess. The image is built on `python:3.13-slim-bookworm` with
 needs no other runtime. The child gets a scrubbed environment, a throwaway
 work directory, a 45 s timeout, a 4 GB address-space limit and a 2 MB output
 cap. At most 2 conversions run at once.
+
+A PDF goes to `pdftotext -layout` (Debian's `poppler-utils`) first: hundredths
+of a second where markitdown takes seconds on half a CPU. It runs inside the
+same fence, with 15 s and a 1 GB address-space limit. When it is missing,
+fails or finds no text (a scan), markitdown gets the file as before.
 
 Check conversion without starting the server or any other configuration:
 

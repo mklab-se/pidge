@@ -62,6 +62,10 @@ pub struct Config {
     /// The markitdown executable `mail_attachment` converts documents with.
     /// `PIDGE_MCP_MARKITDOWN`, default `markitdown` (looked up on `PATH`).
     pub markitdown: PathBuf,
+    /// The `pdftotext` (poppler-utils) that reads PDFs, far faster than
+    /// markitdown; without it markitdown reads them too.
+    /// `PIDGE_MCP_PDFTOTEXT`, default `pdftotext` (looked up on `PATH`).
+    pub pdftotext: PathBuf,
     /// The Python that has WeasyPrint, which makes a mail into a PDF.
     /// `PIDGE_MCP_PYTHON`, default `python3` (looked up on `PATH`).
     pub python: PathBuf,
@@ -172,6 +176,13 @@ pub fn markitdown_from_env() -> PathBuf {
     std::env::var_os("PIDGE_MCP_MARKITDOWN")
         .filter(|v| !v.is_empty())
         .map_or_else(|| PathBuf::from("markitdown"), PathBuf::from)
+}
+
+/// `PIDGE_MCP_PDFTOTEXT`, default `pdftotext` (looked up on `PATH`).
+pub fn pdftotext_from_env() -> PathBuf {
+    std::env::var_os("PIDGE_MCP_PDFTOTEXT")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from("pdftotext"), PathBuf::from)
 }
 
 /// `PIDGE_MCP_PYTHON`, default `python3`; for `--pdf-check` too.
@@ -380,6 +391,10 @@ impl Config {
             ai,
             engine,
             markitdown,
+            pdftotext: vars
+                .get("PIDGE_MCP_PDFTOTEXT")
+                .filter(|v| !v.is_empty())
+                .map_or_else(|| PathBuf::from("pdftotext"), PathBuf::from),
             python: vars
                 .get("PIDGE_MCP_PYTHON")
                 .filter(|v| !v.is_empty())

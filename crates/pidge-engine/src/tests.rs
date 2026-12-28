@@ -23,6 +23,8 @@ pub(crate) struct Fake {
     drafts: Mutex<Vec<Draft>>,
     sent: Mutex<Vec<String>>,
     cal_calls: Mutex<Vec<String>>,
+    /// A calendar that can change an event without e-mailing its attendees.
+    quiet: Mutex<bool>,
     fail_apply: Mutex<bool>,
     /// The calendar refuses every delete.
     refuse_delete: Mutex<bool>,
@@ -154,6 +156,9 @@ impl Provider for Fake {
     }
     fn address(&self) -> &str {
         ME
+    }
+    fn quiet_updates(&self) -> bool {
+        *self.quiet.lock().unwrap()
     }
     async fn sync_mail(
         &self,
@@ -322,6 +327,8 @@ impl Provider for Fake {
     }
     async fn attachment_bytes(&self, _id: &str, a: &str) -> ProviderResult<Vec<u8>> {
         *self.attachment_reads.lock().unwrap() += 1;
+        // A mailbox takes its time: others get to run meanwhile.
+        tokio::task::yield_now().await;
         if self.lost.lock().unwrap().iter().any(|l| l == a) {
             return Err(ProviderError::NotFound(a.into()));
         }
@@ -439,7 +446,11 @@ impl Provider for Fake {
             }
             None => {}
         }
-        self.cal_calls.lock().unwrap().push(format!("update {id}"));
+        self.cal_calls.lock().unwrap().push(if patch.quiet {
+            format!("update {id} quietly")
+        } else {
+            format!("update {id}")
+        });
         Ok(e.clone())
     }
     async fn cancel_event(&self, id: &str, _m: Option<&str>) -> ProviderResult<()> {
@@ -3940,4 +3951,162 @@ mod saving {
         let args = json!({ "ids": [id], "save": "docx" });
         assert!(call(&user, "mail_read", args).await.is_err());
     }
+}
+
+#[tokio::test]
+async fn an_attachment_asked_for_twice_at_once_is_converted_once() {
+    // The log: one contract asked for twice in the same moment was converted
+    // twice, 20 s each.
+    let (user, fake) = setup().await;
+    call(&user, "mail_find", json!({})).await.unwrap();
+    let h = handle_of(&user, "a1");
+    let ask = || {
+        call(
+            &user,
+            "mail_attachment",
+            json!({ "id": h, "name": "Avtal" }),
+        )
+    };
+    let (a, b) = tokio::join!(ask(), ask());
+    for out in [a.unwrap(), b.unwrap()] {
+        assert!(
+            out.text.contains("Text of Avtal signerat.pdf"),
+            "{}",
+            out.text
+        );
+    }
+    assert_eq!(*fake.attachment_reads.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn ids_with_their_mailbox_named_are_just_ids() {
+    // The log's one error in two weeks: ids and account together.
+    let (user, _fake) = setup().await;
+    call(&user, "mail_find", json!({})).await.unwrap();
+    let h = handle_of(&user, "p1");
+    let out = call(
+        &user,
+        "mail_act",
+        json!({ "action": "archive", "ids": [h], "account": ME }),
+    )
+    .await
+    .unwrap();
+    assert!(out.text.contains("Archived"), "{}", out.text);
+    assert_eq!(folder_of(&user, "p1"), Folder::Archive);
+    // Ids and a description are still two different questions.
+    let h = handle_of(&user, "a1");
+    let err = call(
+        &user,
+        "mail_act",
+        json!({ "action": "archive", "ids": [h], "kind": "promotion" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("not both"), "{err}");
+}
+
+#[tokio::test]
+async fn a_search_for_invoices_points_to_the_receipt_list() {
+    let (user, _fake) = setup().await;
+    call(&user, "mail_find", json!({})).await.unwrap();
+    let out = call(&user, "mail_find", json!({ "text": "avtal OR invoice" }))
+        .await
+        .unwrap();
+    assert!(
+        out.text
+            .contains("Tip: for receipts and invoices, mail_receipts"),
+        "{}",
+        out.text
+    );
+    let out = call(&user, "mail_find", json!({ "text": "avtal" }))
+        .await
+        .unwrap();
+    assert!(!out.text.contains("mail_receipts"), "{}", out.text);
+}
+
+async fn meeting_with_bob(user: &Arc<User>, fake: &Fake) -> String {
+    *fake.events.lock().unwrap() = vec![event("E1", "Show", true, &["bob@example.se"], 1)];
+    call(user, "mail_find", json!({})).await.unwrap();
+    let agenda = call(user, "calendar_agenda", json!({ "range": "2d" }))
+        .await
+        .unwrap();
+    agenda.data["events"][0]["id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn a_change_not_to_be_announced_is_made_at_once_where_the_calendar_can() {
+    let (user, fake) = setup().await;
+    *fake.quiet.lock().unwrap() = true;
+    let e = meeting_with_bob(&user, &fake).await;
+    let out = call(
+        &user,
+        "calendar_act",
+        json!({ "action": "update", "id": e, "title": "Show (doors 18.00)", "notify": false }),
+    )
+    .await
+    .unwrap();
+    assert!(out.text.starts_with("Updated"), "{}", out.text);
+    settle(&user).await;
+    assert_eq!(*fake.cal_calls.lock().unwrap(), vec!["update E1 quietly"]);
+    // Taken back as quietly as it was made.
+    call(&user, "undo", json!({})).await.unwrap();
+    settle(&user).await;
+    assert_eq!(
+        *fake.cal_calls.lock().unwrap(),
+        vec!["update E1 quietly", "update E1 quietly"]
+    );
+    // Without the word, the attendees are told, so the user is asked.
+    let plan = call(
+        &user,
+        "calendar_act",
+        json!({ "action": "update", "id": e, "title": "Show (doors 18.00)" }),
+    )
+    .await
+    .unwrap();
+    assert!(plan.text.starts_with("Plan p"), "{}", plan.text);
+}
+
+#[tokio::test]
+async fn a_plan_waits_for_days_and_asking_again_is_the_same_plan() {
+    // The log: a title change was asked for, the user said yes the day after,
+    // and the plan was gone; the new one was never applied.
+    let (user, fake) = setup().await;
+    let e = meeting_with_bob(&user, &fake).await;
+    let change =
+        json!({ "action": "update", "id": e, "title": "Show (doors 18.00)", "notify": false });
+    let first = call(&user, "calendar_act", change.clone()).await.unwrap();
+    assert!(first.text.starts_with("Plan p"), "{}", first.text);
+    assert!(first.text.contains("bob@example.se"), "{}", first.text);
+    // This calendar cannot do it without telling them, and says so.
+    assert!(
+        first.text.contains("cannot be changed without that"),
+        "{}",
+        first.text
+    );
+    assert!(first.text.contains("keeps for 3 days"), "{}", first.text);
+    let p = first.data["plan"].as_str().unwrap().to_string();
+
+    let again = call(&user, "calendar_act", change.clone()).await.unwrap();
+    assert_eq!(again.data["plan"], first.data["plan"], "{}", again.text);
+    assert!(
+        again.text.contains(&format!("Plan {p} again")),
+        "{}",
+        again.text
+    );
+    assert!(
+        again.text.contains(&format!("calendar_act plan={p} now")),
+        "{}",
+        again.text
+    );
+    assert!(fake.cal_calls.lock().unwrap().is_empty());
+
+    call(&user, "calendar_act", json!({ "plan": p }))
+        .await
+        .unwrap();
+    settle(&user).await;
+    assert_eq!(*fake.cal_calls.lock().unwrap(), vec!["update E1"]);
+    // Once applied it is over: the same words later are a new question.
+    let later = call(&user, "calendar_act", change).await.unwrap();
+    assert_ne!(later.data["plan"], first.data["plan"], "{}", later.text);
+    assert!(!later.text.contains("again"), "{}", later.text);
 }

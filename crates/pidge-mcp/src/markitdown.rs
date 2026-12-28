@@ -1,5 +1,7 @@
-//! Converts attachments to Markdown with Microsoft's `markitdown`, run as a
-//! subprocess (spec §1.10). The bytes go to a fresh per-conversion work
+//! Converts attachments to text: a PDF with `pdftotext` (a fraction of a
+//! second), everything else, and a PDF it finds no text in, with Microsoft's
+//! `markitdown` (seconds). Both run as
+//! subprocesses (spec §1.10). The bytes go to a fresh per-conversion work
 //! directory (also the child's `HOME`/`TMPDIR`) that is deleted on every
 //! path, including a timeout or the call being dropped; nothing else is
 //! stored. The child is killed if it outlives the timeout.
@@ -29,6 +31,51 @@ const MAX_CHILD_MEMORY: u64 = 4 * 1024 * 1024 * 1024;
 /// How long one conversion may run.
 pub const CONVERT_TIMEOUT: Duration = Duration::from_secs(45);
 
+/// Address-space limit and time for `pdftotext`, which needs little of either.
+const PDF_TEXT_MEMORY: u64 = 1024 * 1024 * 1024;
+const PDF_TEXT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The programs that read documents.
+#[derive(Debug, Clone, Copy)]
+pub struct Converters<'a> {
+    /// [`crate::config::Config::markitdown`].
+    pub markitdown: &'a Path,
+    /// [`crate::config::Config::pdftotext`].
+    pub pdftotext: &'a Path,
+}
+
+/// A document as text, the way `mail_attachment` gets it: a PDF through
+/// `pdftotext` when that finds text in it, anything else through markitdown.
+pub async fn to_text(
+    with: Converters<'_>,
+    bytes: &[u8],
+    filename: &str,
+    timeout: Duration,
+) -> Result<String, ConvertError> {
+    let pdf = bytes.starts_with(b"%PDF-") || filename.to_ascii_lowercase().ends_with(".pdf");
+    if pdf && let Ok(text) = pdf_text(with.pdftotext, bytes, PDF_TEXT_TIMEOUT.min(timeout)).await {
+        return Ok(text);
+    }
+    convert(with.markitdown, bytes, filename, timeout).await
+}
+
+/// The text of a PDF by `pdftotext -layout`, tidied. An error when the
+/// program is missing, fails, or finds no text to speak of (a scan).
+pub async fn pdf_text(bin: &Path, bytes: &[u8], timeout: Duration) -> Result<String, ConvertError> {
+    let raw = run(
+        bin,
+        &["-layout", "-enc", "UTF-8", "-q"],
+        &["-"],
+        bytes,
+        "document.pdf",
+        timeout,
+        PDF_TEXT_MEMORY,
+        "pdftotext",
+    )
+    .await?;
+    pidge_engine::render::pdf_text(&raw).ok_or_else(|| ConvertError::Failed("no text".into()))
+}
+
 /// Each conversion's work directory is `<TEMP_PREFIX><random>` under the
 /// system temp dir.
 const TEMP_PREFIX: &str = "pidge-mcp-att-";
@@ -56,6 +103,32 @@ pub async fn convert(
     filename: &str,
     timeout: Duration,
 ) -> Result<String, ConvertError> {
+    run(
+        bin,
+        &[],
+        &[],
+        bytes,
+        filename,
+        timeout,
+        MAX_CHILD_MEMORY,
+        "markitdown",
+    )
+    .await
+}
+
+/// Runs `bin <before> <the staged file> <after>` inside the fence and
+/// returns what it prints.
+#[allow(clippy::too_many_arguments)]
+async fn run(
+    bin: &Path,
+    before: &[&str],
+    after: &[&str],
+    bytes: &[u8],
+    filename: &str,
+    timeout: Duration,
+    memory: u64,
+    what: &str,
+) -> Result<String, ConvertError> {
     if bytes.len() as u64 > MAX_INPUT_BYTES {
         return Err(ConvertError::TooLarge);
     }
@@ -70,20 +143,20 @@ pub async fn convert(
 
     let mut command = Command::new(bin);
     command
+        .args(before)
         .arg(&input)
+        .args(after)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
     scrub_environment(&mut command, work.path());
-    limit_resources(&mut command, MAX_CHILD_MEMORY);
+    limit_resources(&mut command, memory);
     let mut child = match command.spawn() {
         Ok(c) => c,
         Err(e) if e.kind() == ErrorKind::NotFound => return Err(ConvertError::Missing),
         Err(_) => {
-            return Err(ConvertError::Failed(
-                "markitdown could not be started".into(),
-            ));
+            return Err(ConvertError::Failed(format!("{what} could not be started")));
         }
     };
     let mut stdout = child.stdout.take().expect("stdout is piped");
@@ -94,7 +167,7 @@ pub async fn convert(
             .take(MAX_OUTPUT_BYTES + 1)
             .read_to_end(&mut out)
             .await
-            .map_err(|_| ConvertError::Failed("markitdown output unreadable".into()))?;
+            .map_err(|_| ConvertError::Failed(format!("{what} output unreadable")))?;
         if out.len() as u64 > MAX_OUTPUT_BYTES {
             let _ = child.kill().await;
             return Err(ConvertError::Failed("output too large".into()));
@@ -102,11 +175,9 @@ pub async fn convert(
         let status = child
             .wait()
             .await
-            .map_err(|_| ConvertError::Failed("markitdown did not finish".into()))?;
+            .map_err(|_| ConvertError::Failed(format!("{what} did not finish")))?;
         if !status.success() {
-            return Err(ConvertError::Failed(format!(
-                "markitdown failed ({status})"
-            )));
+            return Err(ConvertError::Failed(format!("{what} failed ({status})")));
         }
         Ok(String::from_utf8_lossy(&out).into_owned())
     };
@@ -170,7 +241,7 @@ pub(crate) fn limit_resources(_command: &mut Command, _memory: u64) {}
 /// `pidge-mcp --convert-check <path>`: converts a local file exactly as
 /// `mail_attachment` would (same spawn path, limits and timeout) and returns
 /// the number of characters produced, or the error as text.
-pub async fn convert_check(bin: &Path, path: &Path) -> Result<usize, String> {
+pub async fn convert_check(with: Converters<'_>, path: &Path) -> Result<usize, String> {
     let bytes = tokio::fs::read(path)
         .await
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -178,7 +249,7 @@ pub async fn convert_check(bin: &Path, path: &Path) -> Result<usize, String> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    convert(bin, &bytes, &name, CONVERT_TIMEOUT)
+    to_text(with, &bytes, &name, CONVERT_TIMEOUT)
         .await
         .map(|markdown| markdown.chars().count())
         .map_err(|e| e.to_string())
@@ -297,6 +368,10 @@ pub(crate) mod tests {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/fake-markitdown.sh"
     );
+    pub(crate) const PDFTOTEXT: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/fake-pdftotext.sh"
+    );
     const SLOW: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/slow-markitdown.sh"
@@ -340,6 +415,85 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(out, "# converted\nhello, world\n");
         assert_eq!(temp_files(), before, "temp file left behind");
+    }
+
+    fn both() -> Converters<'static> {
+        Converters {
+            markitdown: FAKE.as_ref(),
+            pdftotext: PDFTOTEXT.as_ref(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pdf_is_read_by_pdftotext_and_tidied() {
+        let _guard = conversion_lock().await;
+        let before = temp_files();
+        let pdf = b"%PDF-1.7\nInvoice F-20113\n\n\n\nTotal = 1 495,00 kr\n";
+        // Recognised by its first bytes, whatever it is called.
+        for name in ["Faktura.PDF", "download"] {
+            let out = to_text(both(), pdf, name, Duration::from_secs(10))
+                .await
+                .unwrap();
+            assert_eq!(out, "Invoice F-20113\n\nTotal  1 495,00 kr", "{name}");
+        }
+        assert_eq!(temp_files(), before, "temp file left behind");
+    }
+
+    #[tokio::test]
+    async fn a_pdf_without_text_or_without_pdftotext_goes_to_markitdown() {
+        let _guard = conversion_lock().await;
+        let scan = b"%PDF-1.7\nscan\n";
+        let out = to_text(both(), scan, "scan.pdf", Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert!(out.starts_with("# converted\n%PDF-1.7"), "{out}");
+
+        let none = Converters {
+            markitdown: FAKE.as_ref(),
+            pdftotext: "/nonexistent/pidge/pdftotext".as_ref(),
+        };
+        let pdf = b"%PDF-1.7\nInvoice F-20113 with enough text\n";
+        let out = to_text(none, pdf, "a.pdf", Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert!(out.starts_with("# converted\n"), "{out}");
+    }
+
+    #[tokio::test]
+    async fn other_documents_never_meet_pdftotext() {
+        let _guard = conversion_lock().await;
+        let out = to_text(
+            both(),
+            b"first line\nsecond line of a text document\n",
+            "notes.docx",
+            Duration::from_secs(10),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            out,
+            "# converted\nfirst line\nsecond line of a text document\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn pdftotext_sees_a_scrubbed_environment_too() {
+        let _guard = conversion_lock().await;
+        // The stand-in that prints its environment, run the way pdftotext is.
+        let out = run(
+            ENV.as_ref(),
+            &["-layout"],
+            &["-"],
+            b"x",
+            "a.pdf",
+            Duration::from_secs(10),
+            PDF_TEXT_MEMORY,
+            "pdftotext",
+        )
+        .await
+        .unwrap();
+        assert!(!out.contains("CARGO"), "{out}");
+        assert!(out.contains("HOME="), "{out}");
     }
 
     #[tokio::test]
@@ -538,14 +692,18 @@ pub(crate) mod tests {
         let file = dir.path().join("a.txt");
         std::fs::write(&file, "hello").unwrap();
         // "# converted\nhello" is 17 characters.
-        assert_eq!(convert_check(FAKE.as_ref(), &file).await, Ok(17));
+        let with = Converters {
+            markitdown: FAKE.as_ref(),
+            pdftotext: PDFTOTEXT.as_ref(),
+        };
+        assert_eq!(convert_check(with, &file).await, Ok(17));
 
         let broken = dir.path().join("b.fail");
         std::fs::write(&broken, "x").unwrap();
-        let err = convert_check(FAKE.as_ref(), &broken).await.unwrap_err();
+        let err = convert_check(with, &broken).await.unwrap_err();
         assert!(err.contains("exit status: 3"), "{err}");
 
-        let err = convert_check(FAKE.as_ref(), &dir.path().join("missing.txt"))
+        let err = convert_check(with, &dir.path().join("missing.txt"))
             .await
             .unwrap_err();
         assert!(err.starts_with("cannot read "), "{err}");

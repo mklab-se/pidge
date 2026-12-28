@@ -54,7 +54,7 @@ pidge mail find --happening                   # mail about something that happen
 pidge mail read m12 m14
 pidge mail read m12 --thread
 pidge mail read m12 --headers          # delivery path, SPF, DKIM and DMARC results
-pidge mail attachment m12 faktura             # the attachment as text (markitdown when installed)
+pidge mail attachment m12 faktura             # the attachment as text (pdftotext or markitdown when installed)
 pidge mail attachment m12 --mode save         # into Downloads
 ```
 
